@@ -1,0 +1,134 @@
+variable "create" {
+  type    = bool
+  default = true
+}
+
+variable "project" {
+  type = string
+}
+
+variable "unique_id" {
+  type = string
+}
+
+variable "namespace" {
+  type    = string
+  default = "coder"
+}
+
+variable "workspace_namespace" {
+  type    = string
+  default = "coder-workspaces"
+}
+
+variable "coder_fqdn" {
+  type = string
+
+  validation {
+    condition     = length(var.coder_fqdn) <= 63
+    error_message = "Coder FQDN max length 63 characters."
+  }
+}
+
+variable "coder_wildcard_fqdn" {
+  type = string
+}
+
+variable "coder_url" {
+  type = string
+}
+
+variable "dns_zone_name" {
+  type = string
+}
+
+# Reserved in modules/prereqs alongside the DNS records that resolve to it.
+variable "lb_ip_address_name" {
+  type = string
+}
+
+variable "coder_chart_version" {
+  type = string
+}
+
+variable "coder_chart_repository" {
+  type    = string
+  default = "https://helm.coder.com/v2"
+}
+
+variable "coder_replicas" {
+  type = number
+}
+
+variable "coder_resources" {
+  type = object({
+    cpu    = string
+    memory = string
+  })
+}
+
+variable "coderd_service_account" {
+  type = string
+}
+
+variable "coder_service_account_name" {
+  type    = string
+  default = "coder"
+}
+
+variable "postgres_chart_version" {
+  type = string
+}
+
+variable "postgres_image_repository" {
+  type    = string
+  default = "bitnamilegacy/postgresql"
+}
+
+variable "postgres_image_tag" {
+  type    = string
+  default = "16.4.0-debian-12-r9"
+}
+
+variable "postgres_database" {
+  type    = string
+  default = "coder"
+}
+
+variable "postgres_username" {
+  type    = string
+  default = "coder"
+}
+
+variable "postgres_storage_size" {
+  type = string
+}
+
+variable "storage_class_name" {
+  type    = string
+  default = "coder-workspace-ssd"
+}
+
+variable "cloud_armour_enabled" {
+  type    = bool
+  default = true
+}
+
+variable "cloud_armour_whitelist_cidrs" {
+  type = list(string)
+}
+
+variable "gateway_name" {
+  type    = string
+  default = "coder"
+}
+
+variable "database_mode" {
+  type    = string
+  default = "in-cluster"
+
+  validation {
+    condition     = contains(["in-cluster", "cloudsql"], var.database_mode)
+    error_message = "database_mode must be one of: in-cluster, cloudsql."
+  }
+}

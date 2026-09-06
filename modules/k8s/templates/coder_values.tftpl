@@ -1,0 +1,96 @@
+coder:
+  replicaCount: ${replicas}
+
+  serviceAccount:
+    # The service account is created by Terraform so the Workload Identity
+    # annotation and the IAM binding stay in one place. `disableCreate` is the
+    # chart's key for this -- `create: false` is silently ignored and the
+    # chart then renders its own ServiceAccount named `coder`, which collides
+    # with the Terraform-managed one and fails the release.
+    disableCreate: true
+    name: ${service_account_name}
+    workspacePerms: true
+    enableDeployments: true
+    # Roles and RoleBindings for workspace management are created here rather
+    # than by hand, so they track whatever the chart version needs.
+    workspaceNamespaces:
+      - name: ${workspace_namespace}
+
+  # The restricted Pod Security Standard enforced on this namespace requires
+  # all capabilities to be dropped. The chart does not set this itself, so
+  # without it the coderd ReplicaSet is rejected at admission and no pod ever
+  # starts. The chart merges these keys into the container securityContext.
+  securityContext:
+    capabilities:
+      drop: ["ALL"]
+
+  # Guaranteed QoS, sized for the lab machine type. The reference architecture
+  # asks for 2000m/8Gi, which will not schedule on an e2-standard-2 and leaves
+  # coderd Pending with no obvious cause.
+  resources:
+    requests:
+      cpu: "${cpu}"
+      memory: "${memory}"
+    limits:
+      cpu: "${cpu}"
+      memory: "${memory}"
+
+  nodeSelector:
+    coder.com/pool: control
+
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: control
+      effect: NoSchedule
+
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["coder"]
+          topologyKey: topology.kubernetes.io/zone
+
+  # Fronted by the Gateway API objects in charts/coder_prereqs, so no
+  # NodePort and no classic Ingress.
+  service:
+    enable: true
+    type: ClusterIP
+
+  ingress:
+    enable: false
+
+  env:
+    - name: CODER_PG_CONNECTION_URL
+      valueFrom:
+        secretKeyRef:
+          name: ${db_secret_name}
+          key: url
+
+    - name: CODER_ACCESS_URL
+      value: "${access_url}"
+    - name: CODER_WILDCARD_ACCESS_URL
+      value: "${wildcard_access_url}"
+
+    # Preserve client IPs through the Google load balancer, otherwise the
+    # Coder audit log records the proxy address for every action.
+    - name: CODER_PROXY_TRUSTED_HEADERS
+      value: "X-Forwarded-For"
+    - name: CODER_PROXY_TRUSTED_ORIGINS
+      value: "130.211.0.0/22,35.191.0.0/16"
+
+    # In-process provisioners. External provisionerd needs a Premium licence;
+    # setting this to 0 without one queues every build forever.
+    - name: CODER_PROVISIONER_DAEMONS
+      value: "3"
+
+    - name: CODER_PROMETHEUS_ENABLE
+      value: "true"
+    - name: CODER_PROMETHEUS_ADDRESS
+      value: "0.0.0.0:2112"
+
+    - name: CODER_TELEMETRY_ENABLE
+      value: "false"

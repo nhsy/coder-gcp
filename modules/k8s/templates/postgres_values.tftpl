@@ -1,0 +1,44 @@
+image:
+  registry: docker.io
+  repository: ${image_repository}
+  tag: ${image_tag}
+  pullPolicy: IfNotPresent
+
+auth:
+  database: ${database}
+  username: ${username}
+  password: ${password}
+  postgresPassword: ${password}
+
+architecture: standalone
+
+primary:
+  persistence:
+    enabled: true
+    storageClass: ${storage_class}
+    size: ${storage_size}
+
+  # Runs alongside coderd on the control pool. If the two start contending,
+  # that is the signal to move to Cloud SQL rather than to add a node pool.
+  nodeSelector:
+    coder.com/pool: control
+
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: control
+      effect: NoSchedule
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: 250m
+      memory: 1Gi
+
+metrics:
+  enabled: false
+
+volumePermissions:
+  enabled: false
