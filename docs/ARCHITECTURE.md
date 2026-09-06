@@ -104,7 +104,7 @@ A single firewall rule permits the GKE control plane to reach node webhook ports
 
 ## 4. Ingress, TLS and load balancing
 
-Gateway API rather than the classic Ingress controller, using `gatewayClassName: gke-l7-global-external-managed`. The objects live in the local Helm chart `charts/coder_prereqs` because they are GKE-specific CRDs; managing them with `kubernetes_manifest` would require a live API server at plan time and break the phased workflow described in [§10](#10-phased-apply).
+Gateway API rather than the classic Ingress controller, using `gatewayClassName: gke-l7-global-external-managed`. The objects live in the local Helm chart `charts/coder-prereqs` because they are GKE-specific CRDs; managing them with `kubernetes_manifest` would require a live API server at plan time and break the phased workflow described in [§10](#10-phased-apply).
 
 | Object | Purpose |
 |---|---|
@@ -348,10 +348,9 @@ Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sin
 
 ## 10. Phased apply
 
-The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot evaluate before the cluster exists. Two mechanisms resolve this:
+The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot evaluate before the cluster exists. `-target=module.<name>` resolves this: it restricts the graph, and because each module consumes the previous one's outputs, targeting `module.gke` implicitly includes `prereqs` and `network`. `module.k8s` falls outside the targeted graph for those phases, so neither provider is configured.
 
-1. `-target=module.<name>` restricts the graph. Because each module consumes the previous one's outputs, targeting `module.gke` implicitly includes `prereqs` and `network`.
-2. `-var create_k8s=false` short-circuits every `count` in `modules/k8s` for the pre-cluster phases.
+`modules/k8s` retains a `var.create` gate on every resource, left at its default of true and wired to nothing. It survives as a manual escape hatch, not as part of the phased sequence.
 
 | Phase | Target |
 |---|---|

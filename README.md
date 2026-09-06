@@ -24,7 +24,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
-| `charts/coder_prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
+| `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce-compute` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
 | `environments/dev.tfvars` | Lab sizing and project configuration |
@@ -103,7 +103,7 @@ coder_edition = "premium"
 
 ### Phased applies use `-target`
 
-Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists. `-var create_k8s=false` short-circuits every in-cluster resource for the pre-cluster phases.
+Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists. Targeting is sufficient on its own: `module.k8s` is outside the graph for the pre-cluster phases, so neither provider is configured and no in-cluster resource is evaluated.
 
 Terraform prints a *"resource targeting is for exceptional circumstances"* warning on each of these. That is expected, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
 

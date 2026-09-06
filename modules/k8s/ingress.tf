@@ -74,7 +74,7 @@ resource "helm_release" "coder_prereqs" {
   count = var.create ? 1 : 0
 
   name      = "coder-prereqs"
-  chart     = "${path.root}/charts/coder_prereqs"
+  chart     = "${path.root}/charts/coder-prereqs"
   namespace = kubernetes_namespace_v1.coder[0].metadata[0].name
 
   timeout = 600

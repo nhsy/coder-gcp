@@ -122,12 +122,6 @@ variable "node_pools" {
   }))
 }
 
-variable "create_k8s" {
-  description = "Gate every in-cluster resource. Set false to apply the GCP layers before the cluster exists"
-  type        = bool
-  default     = true
-}
-
 variable "coder_chart_version" {
   description = "Version of the Coder Helm chart"
   type        = string

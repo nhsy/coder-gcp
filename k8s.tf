@@ -1,7 +1,13 @@
+###
+# `create` is left at the module default of true. The phased apply relies on
+# -target alone: module.k8s is outside the targeted graph for the pre-cluster
+# phases, so the kubernetes and helm providers are never configured and nothing
+# in the cluster is evaluated. The gate stays in modules/k8s as an escape hatch
+# -- wire it to a variable here if a cluster-less apply is ever needed again.
+###
 module "k8s" {
   source = "./modules/k8s"
 
-  create    = var.create_k8s
   project   = var.project
   unique_id = module.prereqs.unique_id
 

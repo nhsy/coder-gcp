@@ -15,7 +15,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
 | `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
-| `task test:all` | `task test` plus Helm lint/template of `charts/coder_prereqs` |
+| `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
 | `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
 | `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone. |
 
@@ -58,10 +58,11 @@ task init → prereqs → nameservers → (delegate at registrar) → network �
 
 `task all` runs it; `task destroy` tears down innermost-first.
 
-The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**. Two mechanisms resolve that, and both must be preserved when adding resources:
+The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**.
 
-1. `-target=module.<name>` restricts the graph. Targeting is cumulative — each module consumes the previous one's outputs, so `-target=module.gke` implicitly includes `prereqs` and `network`.
-2. `-var create_k8s=false` short-circuits every `count` in `modules/k8s` for the pre-cluster phases. **Any new resource in `modules/k8s` needs `count = var.create ? 1 : 0`**, or the pre-cluster phases break.
+`-target=module.<name>` is the whole mechanism. Targeting is cumulative — each module consumes the previous one's outputs, so `-target=module.gke` implicitly includes `prereqs` and `network` — and it leaves `module.k8s` outside the graph entirely, so neither provider is ever configured during the pre-cluster phases.
+
+`modules/k8s` also carries its own `var.create` gate, which every resource honours via `count = var.create ? 1 : 0`. It is **not wired to anything**: `k8s.tf` leaves it at its default of true, and the phased tasks no longer pass `-var create_k8s=false`, because targeting already does the job. Keep the convention when adding resources — the gate is only useful as an escape hatch if it is complete.
 
 Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. That is expected here, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
 
@@ -78,7 +79,7 @@ Four modules, applied in dependency order, each consuming the previous one's out
 | `modules/gke` | Regional GKE Standard cluster; node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 
-Plus `charts/coder_prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` (workspace template, pushed with `task coder:template:push`), and `environments/dev.tfvars` (all lab sizing).
+Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` (workspace template, pushed with `task coder:template:push`), and `environments/dev.tfvars` (all lab sizing).
 
 ### Node pools are one map variable
 

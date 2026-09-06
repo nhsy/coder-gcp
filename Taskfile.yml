@@ -95,8 +95,8 @@ tasks:
     desc: Terraform checks plus Helm chart rendering
     cmds:
       - task: test
-      - helm lint charts/coder_prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip
-      - helm template coder-prereqs charts/coder_prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip > /dev/null
+      - helm lint charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip
+      - helm template coder-prereqs charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip > /dev/null
 
   test:ci:
     desc: Full verification pipeline as run in CI
@@ -147,10 +147,12 @@ tasks:
   ###
   # Phased apply.
   #
-  # -target restricts the graph so each layer can be stood up on its own, and
-  # create_k8s=false short-circuits every in-cluster resource until the
-  # cluster actually exists. Terraform prints a "resource targeting is for
-  # exceptional circumstances" warning on each of these -- that is expected.
+  # -target restricts the graph so each layer can be stood up on its own. That
+  # is the whole mechanism: module.k8s is outside the targeted graph for the
+  # pre-cluster phases, so the kubernetes and helm providers are never
+  # configured and nothing in the cluster is evaluated. Terraform prints a
+  # "resource targeting is for exceptional circumstances" warning on each of
+  # these -- that is expected.
   #
   # Every terraform task passes through anything after `--`, so flags like
   # -auto-approve, -refresh=false or -replace=... need no Taskfile change:
@@ -163,17 +165,17 @@ tasks:
   prereqs:
     desc: "Phase 1: APIs, DNS zone, Artifact Registry, service accounts"
     deps: ["validate"]
-    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.prereqs {{.CLI_ARGS}}
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.prereqs {{.CLI_ARGS}}
 
   network:
     desc: "Phase 2: VPC, subnets, NAT"
     deps: ["validate"]
-    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.network {{.CLI_ARGS}}
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.network {{.CLI_ARGS}}
 
   gke:
     desc: "Phase 3: GKE cluster and node pools"
     deps: ["validate"]
-    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.gke {{.CLI_ARGS}}
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.gke {{.CLI_ARGS}}
 
   k8s:
     desc: "Phases 4-5: namespaces, PostgreSQL, Coder, Gateway, certificate"
@@ -201,7 +203,7 @@ tasks:
     desc: Destroy everything, innermost layer first
     cmds:
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -var create_k8s=false {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} {{.CLI_ARGS}}
 
   ###
   # Out-of-hours shutdown
