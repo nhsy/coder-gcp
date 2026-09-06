@@ -50,13 +50,15 @@ task apply          # full graph, untargeted
 That leaves the infrastructure up but the deployment unusable: Coder starts with no users at all, and `coder templates push` needs a session. Three more tasks finish the job:
 
 ```bash
-task coder:admin-secrets   # generate the owner password into Secret Manager
-task coder:init            # create the owner account with it
-task coder:template:push   # register the workspace template
+task coder:admin-secrets     # generate the owner password into Secret Manager
+task coder:init              # create the owner account with it
+task workspace-image:mirror  # copy the workspace image into Artifact Registry
+task coder:template:push     # register the workspace template
 ```
 
-`task workspace-image:mirror` copies the workspace image into Artifact Registry, off Docker Hub's
-shared pull limit; the Kubernetes template requires it. `task coder:template:push:all` pushes both templates. Create and remove workspaces with
+The mirror step is not optional for pod workspaces: `var.image` is required and the push passes the
+Artifact Registry tag, so skipping it leaves a template that pushes cleanly and then fails to pull.
+`task coder:template:push:all` pushes both templates. Create and remove workspaces with
 `task coder:create -- <name> --template <kubernetes|gce>` and `task coder:delete -- <name>`.
 Rich parameters have to be passed explicitly when there is no TTY, e.g.
 `--parameter machine_type=e2-standard-2 --parameter disk_size=50` — `--yes` skips the confirmation
@@ -118,7 +120,9 @@ Terraform >= 1.9, `gcloud` with application-default credentials, `kubectl`, `hel
 
 [Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 
-The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap and template pushes. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
+The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap, template pushes and workspace creation. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
+
+Docker is optional on the same terms, and needed only by `task workspace-image:mirror`. The mirror is a registry-to-registry copy, so Docker is used for `buildx imagetools` and its credential helper rather than to build or store anything locally.
 
 ### Provider versions
 

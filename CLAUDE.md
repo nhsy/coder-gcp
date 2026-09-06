@@ -32,14 +32,14 @@ task all     -- -auto-approve      # CLI_ARGS is global, so this reaches every p
 
 Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task credentials`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task armor-check`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
-The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
+The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
 
 ### Bootstrapping the owner account
 
 `task all` leaves a deployment with **no users**, and `coder templates push` needs a session, so the stack is not usable until:
 
 ```
-task coder:admin-secrets → task coder:init → task coder:template:push
+task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push
 ```
 
 `coder login` doubles as the first-user bootstrap when given the `CODER_FIRST_USER_*` environment, which is what `scripts/coder-init.sh` does. Two things make it safe to re-run: it probes `GET /api/v2/users/first` first (404 = unclaimed, 200 = already owned, anything else = a reachability fault worth reporting rather than a user worth creating), and `coder-admin-secrets.sh` refuses to add a second password version, since rotating the secret behind an existing account only puts the two out of step.
@@ -80,7 +80,7 @@ Five modules, applied in dependency order, each consuming the previous one's out
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 
-Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` (workspace template, pushed with `task coder:template:push`), and `environments/dev.tfvars` (all lab sizing).
+Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` and `coder-templates/gce` (the two workspace templates), and `environments/dev.tfvars` (all lab sizing).
 
 ### Node pools are one map variable
 

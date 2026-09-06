@@ -273,7 +273,7 @@ Authentication is Coder's built-in first-user and password flow. OIDC is deferre
 
 The deployment is created with no users at all. `task coder:init` bootstraps the owner account through `coder login`'s first-user mode, taking `coder_admin_email` and `coder_admin_username` from `environments/dev.tfvars` and the password from the `coder-admin-password` secret, which `task coder:admin-secrets` generates rather than accepts. The email and username are mirrored into `coder-admin-email` and `coder-admin-username` by `modules/prereqs`, so the owner identity survives without the repository; only the password's shell is left empty for the script to fill. It is idempotent by probing `GET /api/v2/users/first`, so it can be re-run against a claimed deployment without error.
 
-The workspace template in `coder-templates/kubernetes` is pushed with `task coder:template:push`, which needs that session to exist first. It exposes CPU, memory and home volume size as parameters, targets the workspace pool, runs as UID 1000 non-root, and removes the pod entirely on stop via `count = data.coder_workspace.me.start_count`.
+The workspace template in `coder-templates/kubernetes` is pushed with `task coder:template:push`, which needs that session to exist first — and, for the pod template, needs `task workspace-image:mirror` to have run, since `var.image` is required and has no default. It exposes CPU, memory and home volume size as parameters, targets the workspace pool, runs as UID 1000 non-root, and removes the pod entirely on stop via `count = data.coder_workspace.me.start_count`.
 
 Three details of that template are load-bearing rather than stylistic:
 
