@@ -188,7 +188,7 @@ digraph coder_on_gke {
 
       ar [fillcolor = "#FFFFFF" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/artifact-registry.png"/></TD>
-        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Artifact Registry</B></TD></TR></TABLE>>]
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Artifact Registry</B><BR/><FONT POINT-SIZE="8.5">in-project regional mirror<BR/>workspace image · immutable tags</FONT></TD></TR></TABLE>>]
 
       sm [fillcolor = "#FFFFFF" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/secret-manager.png"/></TD>
@@ -228,7 +228,7 @@ digraph coder_on_gke {
   vm -> vmsnet [style = dashed, arrowhead = none]
   coderd -> sm [style = dotted, arrowhead = none, constraint = false]
 
-  ws2 -> ar [label = "  images", style = dashed]
+  ws2 -> ar [label = "  image pull\n  pinned tag · IfNotPresent"]
   ws2 -> nat [label = "  egress"]
   vm -> nat [label = "  agent registration", constraint = false]
   nat -> hairpin [style = dotted, arrowhead = none, color = "#F9AB00"]
