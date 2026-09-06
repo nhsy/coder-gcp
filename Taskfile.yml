@@ -17,6 +17,13 @@ vars:
   TEMPLATE_DIR: coder-templates/kubernetes
   TEMPLATE_NAME: kubernetes
 
+  # Tag of the workspace image mirrored into Artifact Registry. Pinned rather
+  # than floating: the template pulls IfNotPresent, so a mutable tag would be
+  # cached per node and different workspaces would silently run different
+  # images. Bump this after task workspace-image:mirror pushes a newer one.
+  WORKSPACE_IMAGE: codercom/enterprise-base
+  WORKSPACE_IMAGE_TAG: ubuntu-20260831
+
   # GCE workspaces are zonal. Pinned to the same zone as the workspaces node
   # pool so pod and VM workspaces share a failure domain rather than doubling it.
   WORKSPACE_ZONE: europe-west1-b
@@ -112,7 +119,7 @@ tasks:
       # `gitleaks dir` scans the working tree. `gitleaks detect` scans git
       # history, which passes vacuously when there are no commits yet.
       - gitleaks dir . --no-banner --redact
-      - shellcheck scripts/*.sh
+      - shellcheck scripts/*.sh coder-templates/*/*.sh
 
   up:
     desc: Apply the full graph
@@ -348,12 +355,29 @@ tasks:
     desc: Authenticate the Coder CLI against the control plane
     cmd: coder login "https://{{.DOMAIN}}"
 
+  # Reads terraform output for the same reason coder:template:push:gce does --
+  # the registry name carries the deployment's random suffix, and a template
+  # push necessarily happens after the stack is up.
   coder:template:push:
     desc: "Push the workspace template as a new active version. Usage: task coder:template:push -- --yes"
+    vars:
+      REGISTRY:
+        sh: terraform output -raw artifact_registry_url
     cmd: >-
       coder templates push {{.TEMPLATE_NAME}}
       --directory {{.TEMPLATE_DIR}}
+      --variable image={{.REGISTRY}}/{{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
       {{.CLI_ARGS}}
+
+  workspace-image:mirror:
+    desc: Mirror the workspace image into Artifact Registry, off Docker Hub's shared pull limit
+    vars:
+      REGISTRY:
+        sh: terraform output -raw artifact_registry_url
+    cmd: >-
+      ./scripts/mirror-image.sh
+      {{.WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
+      {{.REGISTRY}}
 
   # The subnetwork and service account names carry the deployment's random
   # suffix, so this task reads terraform output -- deliberately, and only here.
@@ -362,15 +386,15 @@ tasks:
   # does not bite: a template push necessarily happens after the full stack is
   # up, which is exactly when the outputs exist.
   coder:template:push:gce:
-    desc: Push the gce-compute workspace template. Workspaces are GCE VMs, not pods
+    desc: Push the gce workspace template. Workspaces are GCE VMs, not pods
     vars:
       WORKSPACE_SUBNET:
         sh: terraform output -raw workspace_subnet_name
       WORKSPACE_SA:
         sh: terraform output -raw workspace_gce_service_account_email
     cmd: >-
-      coder templates push gce-compute
-      --directory coder-templates/gce-compute
+      coder templates push gce
+      --directory coder-templates/gce
       --variable project={{.PROJECT}}
       --variable region={{.REGION}}
       --variable zone={{.WORKSPACE_ZONE}}
@@ -387,7 +411,7 @@ tasks:
       - task: coder:template:push:gce
 
   coder:create:
-    desc: "Create a workspace. Usage: task coder:create -- <name> [--template gce-compute]"
+    desc: "Create a workspace. Usage: task coder:create -- <name> [--template gce]"
     cmd: >-
       coder create {{.CLI_ARGS}}
       {{if not (contains "--template" .CLI_ARGS)}}--template {{.TEMPLATE_NAME}}{{end}}

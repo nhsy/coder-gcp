@@ -61,9 +61,12 @@ variable "service_account" {
 
 locals {
   # Instance names are per-project and must be RFC1035: lowercase, starting
-  # with a letter, no trailing hyphen. Workspace and owner names are already
-  # constrained by Coder, so lowercasing is enough.
-  instance = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
+  # with a letter, no trailing hyphen, and 63 characters at most. Coder allows
+  # 32 characters for each of the owner and workspace names, so the join can
+  # reach 71 and has to be truncated -- and the cut can land on a hyphen, which
+  # GCE rejects with a validation error that names neither cause.
+  instance_name = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
+  instance      = replace(substr(local.instance_name, 0, 63), "/-+$/", "")
 
   # A stopped workspace keeps its disk, so the instance resource has to exist
   # in both states -- see the comment on desired_status below.
@@ -166,7 +169,14 @@ resource "google_compute_instance" "workspace" {
     auto_delete = true
 
     initialize_params {
-      image = data.google_compute_image.ubuntu.self_link
+      # Family form, deliberately not data.google_compute_image.ubuntu.self_link.
+      # The data source resolves the family to a *versioned* link that changes
+      # every time Canonical publishes a new image; boot_disk is ForceNew and
+      # auto_delete is on, so that diff replaces the instance and takes the
+      # user's disk with it, on a plan nobody asked for. The provider's image
+      # diff suppressor absorbs a moving family, but only in this form. The data
+      # source stays because it still fails the plan loudly if the family goes.
+      image = "ubuntu-os-cloud/${data.google_compute_image.ubuntu.family}"
       size  = data.coder_parameter.disk_size.value
       type  = "pd-balanced"
     }
@@ -188,35 +198,25 @@ resource "google_compute_instance" "workspace" {
   }
 
   metadata = {
-    # The agent runs as an unprivileged user; the image has no coder user, so
-    # it is created first. A stopped instance re-runs this on restart, and the
-    # agent is idempotent, so it reconnects rather than duplicating anything.
+    # Read verbatim, with no templatefile() and no interpolation, so that the
+    # script stays valid bash and shellcheck lints it like anything in scripts/.
+    # A .tftpl would work only until it grew a shell variable of its own.
+    startup-script = file("${path.module}/startup.sh")
+
+    # base64, not an inlined script. The init script is multi-line and carries
+    # quotes of its own, so passing it to bash -c means picking an escaping
+    # scheme that survives Terraform and the shell -- and getting it wrong
+    # collapses it onto one line, where the first variable it sets is never
+    # assigned and the agent dies on "unbound variable". Encoding sidesteps
+    # quoting and heredoc dedent alike: the payload is one line of
+    # [A-Za-z0-9+/=] whatever the script contains.
     #
-    # No token appears here: init_script authenticates via instance identity.
-    startup-script = <<-META
-      #!/usr/bin/env bash
-      set -euo pipefail
+    # No token appears here either: init_script authenticates via instance
+    # identity, so this is a script, not a credential.
+    coder-init-b64 = base64encode(coder_agent.main.init_script)
 
-      if ! id coder >/dev/null 2>&1; then
-        useradd --create-home --shell=/bin/bash --groups=sudo coder
-        echo "coder ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/coder
-      fi
-
-      # base64, not an inlined script. The init script is multi-line and
-      # carries quotes of its own, so passing it to bash -c means picking an
-      # escaping scheme that survives Terraform and the shell -- and getting it
-      # wrong collapses it onto one line, where the first variable it sets is
-      # never assigned and the agent dies on "unbound variable". Encoding
-      # sidesteps quoting and heredoc dedent alike: the payload is one line of
-      # [A-Za-z0-9+/=] whatever the script contains.
-      echo '${base64encode(coder_agent.main.init_script)}' | base64 -d >/usr/local/share/coder-init.sh
-      chmod 0755 /usr/local/share/coder-init.sh
-
-      exec sudo -H -u coder /bin/bash /usr/local/share/coder-init.sh
-    META
-
-    # The serial console carries this script's output, and is the only way to
-    # debug an instance whose agent never registers.
+    # The serial console carries the startup script's output, and is the only
+    # way to debug an instance whose agent never registers.
     serial-port-logging-enable = "TRUE"
 
     block-project-ssh-keys = "TRUE"
@@ -225,6 +225,17 @@ resource "google_compute_instance" "workspace" {
   labels = {
     coder-workspace = lower(data.coder_workspace.me.name)
     coder-owner     = lower(data.coder_workspace_owner.me.name)
+  }
+
+  lifecycle {
+    # Both attributes are ForceNew, and auto_delete on the boot disk makes any
+    # replacement data loss. name is derived from the owner and workspace names,
+    # so a rename would otherwise rebuild the VM; image is belt-and-braces on
+    # top of the family reference above.
+    ignore_changes = [
+      name,
+      boot_disk[0].initialize_params[0].image,
+    ]
   }
 }
 
@@ -239,6 +250,11 @@ resource "coder_metadata" "workspace" {
   item {
     key   = "zone"
     value = var.zone
+  }
+
+  item {
+    key   = "disk size"
+    value = "${data.coder_parameter.disk_size.value} GB"
   }
 
   item {

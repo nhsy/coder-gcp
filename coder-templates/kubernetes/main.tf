@@ -27,13 +27,67 @@ locals {
   # Unique per workspace. Deployment selectors are immutable and namespace-wide,
   # so a shared value would make every workspace's ReplicaSet select every other
   # workspace's pods and fight over them.
-  instance = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
+  #
+  # Built from the workspace UUID rather than the owner and workspace names,
+  # because both names are mutable and every use of this value is either
+  # immutable or destructive to change. Renaming would give the PVC a new name,
+  # so Terraform would delete the home volume and hand the user an empty one;
+  # the Deployment's selector Kubernetes refuses to update at all. The UUID also
+  # keeps the instance *label* inside its 63-character ceiling -- codersdk's
+  # NameValid caps the owner and workspace names at 32 each, so the old join
+  # could reach 71 and be rejected by the API server at apply time.
+  #
+  # Nothing is lost to readability: the com.coder.* labels below carry the names,
+  # and the pod takes its hostname from the workspace name further down.
+  #
+  # Changing this scheme was a one-time destructive migration. Workspaces built
+  # on an earlier version own a PVC under the old name, and metadata.name is
+  # ForceNew, so their first build on this version deletes it -- and
+  # coder-workspace-ssd sets reclaim_policy = "Delete" (modules/k8s/main.tf), so
+  # the backing disk goes too. Silently, and with a green build. It was accepted
+  # deliberately for this lab; anywhere with live work in a home volume needs the
+  # PVs snapshotted or retained first.
+  instance = "coder-${data.coder_workspace.me.id}"
+
+  # Attribution, so that `kubectl get pvc -L com.coder.workspace.name` answers
+  # the question the UUID no longer does. Applied to object metadata and the pod
+  # template, and deliberately *not* to the Deployment's selector: a selector is
+  # immutable, so anything derived from a renameable value must stay out of it.
+  # Email is an annotation because "@" is not legal in a label value.
+  coder_labels = {
+    "com.coder.resource"       = "true"
+    "com.coder.workspace.id"   = data.coder_workspace.me.id
+    "com.coder.workspace.name" = data.coder_workspace.me.name
+    "com.coder.user.id"        = data.coder_workspace_owner.me.id
+    "com.coder.user.username"  = data.coder_workspace_owner.me.name
+  }
+
+  coder_annotations = {
+    "com.coder.user.email" = data.coder_workspace_owner.me.email
+  }
 }
 
 variable "namespace" {
   description = "Namespace workspace pods are created in"
   type        = string
   default     = "coder-workspaces"
+}
+
+# Required, with no default, for the same reason subnetwork and service_account
+# are required in the GCE template: the registry name carries the deployment's
+# random suffix. A default would also have to be a rolling tag like
+# :ubuntu, which the IfNotPresent policy below turns into per-node caching --
+# so a hand-run `coder templates push` that forgot the variable would leave
+# workspaces running whichever image their node happened to have. Failing the
+# push is better than that. task coder:template:push supplies it.
+variable "image" {
+  description = "Workspace container image, as a pinned tag in this deployment's Artifact Registry. Mirror one with task workspace-image:mirror"
+  type        = string
+
+  validation {
+    condition     = can(regex(":", var.image)) && !endswith(var.image, ":latest")
+    error_message = "The image must carry an explicit, non-latest tag: it is pulled IfNotPresent, so a rolling tag would be cached per node."
+  }
 }
 
 data "coder_parameter" "cpu" {
@@ -96,7 +150,10 @@ data "coder_parameter" "home_disk_size" {
 resource "coder_agent" "main" {
   os   = "linux"
   arch = "amd64"
-  dir  = "/home/coder"
+
+  # No dir. The provider deprecated it, and it defaults to $HOME -- which is
+  # already /home/coder in this image, so setting it only bought a warning. The
+  # GCE template omits it for the same reason.
 
   startup_script = <<-EOT
     set -e
@@ -116,6 +173,17 @@ resource "coder_agent" "main" {
     key          = "mem"
     script       = "coder stat mem"
     interval     = 10
+    timeout      = 1
+  }
+
+  # home_disk_size is fixed at create time, so a full volume is the likeliest
+  # way for a workspace to stop working. Without this it is invisible until the
+  # IDE backend starts failing to write.
+  metadata {
+    display_name = "Home Disk"
+    key          = "disk"
+    script       = "coder stat disk --path /home/coder"
+    interval     = 60
     timeout      = 1
   }
 }
@@ -146,10 +214,12 @@ resource "kubernetes_persistent_volume_claim_v1" "home" {
     name      = "${local.instance}-home"
     namespace = var.namespace
 
-    labels = {
+    labels = merge(local.coder_labels, {
       "app.kubernetes.io/name"     = "coder-pvc"
       "app.kubernetes.io/instance" = local.instance
-    }
+    })
+
+    annotations = local.coder_annotations
   }
 
   wait_until_bound = false
@@ -166,6 +236,29 @@ resource "kubernetes_persistent_volume_claim_v1" "home" {
   }
 }
 
+# Parity with the GCE template, which surfaces the same three on the workspace
+# page. home_disk_size in particular is fixed at create time and otherwise
+# appears nowhere the user can see it.
+resource "coder_metadata" "workspace" {
+  count       = data.coder_workspace.me.start_count
+  resource_id = kubernetes_deployment_v1.workspace[0].id
+
+  item {
+    key   = "CPU"
+    value = "${data.coder_parameter.cpu.value} cores"
+  }
+
+  item {
+    key   = "memory"
+    value = "${data.coder_parameter.memory.value} GB"
+  }
+
+  item {
+    key   = "home volume"
+    value = "${data.coder_parameter.home_disk_size.value} GB"
+  }
+}
+
 resource "kubernetes_deployment_v1" "workspace" {
   # Scale to zero when the workspace is stopped -- this is what makes the
   # workspace node pool return to zero and stop costing money.
@@ -174,8 +267,10 @@ resource "kubernetes_deployment_v1" "workspace" {
   wait_for_rollout = false
 
   metadata {
-    name      = local.instance
-    namespace = var.namespace
+    name        = local.instance
+    namespace   = var.namespace
+    labels      = merge(local.coder_labels, { "app.kubernetes.io/name" = "coder-workspace" })
+    annotations = local.coder_annotations
   }
 
   spec {
@@ -187,15 +282,39 @@ resource "kubernetes_deployment_v1" "workspace" {
       }
     }
 
+    # Recreate, not the default RollingUpdate. cpu and memory are both mutable,
+    # so changing either updates the pod template of a running workspace -- and
+    # a rolling update starts the replacement before terminating the original,
+    # which cannot mount a ReadWriteOnce volume the outgoing pod still holds on
+    # another node. It fails as a Multi-Attach error and never converges, while
+    # wait_for_rollout = false lets Terraform report success over the top of it.
+    strategy {
+      type = "Recreate"
+    }
+
     template {
       metadata {
-        labels = {
+        labels = merge(local.coder_labels, {
           "app.kubernetes.io/name"     = "coder-workspace"
           "app.kubernetes.io/instance" = local.instance
-        }
+        })
+
+        annotations = local.coder_annotations
       }
 
       spec {
+        # Without this the pod would take its name from the Deployment, and the
+        # shell prompt inside the workspace would read as a UUID. Safe as a DNS
+        # label: codersdk caps workspace names at 32 alphanumeric-with-hyphens.
+        hostname = data.coder_workspace.me.name
+
+        # Workspaces run untrusted developer code, and nothing in one needs to
+        # talk to the Kubernetes API. Left at its default of true, every
+        # container would carry a mountable API credential -- the same class of
+        # reachable-credential hole that the NetworkPolicy blackholing
+        # 169.254.169.254 exists to close for the node metadata server.
+        automount_service_account_token = false
+
         # Targets the autoscaling workspace pool, never the control pool.
         node_selector = {
           "coder.com/pool" = "workspace"
@@ -237,9 +356,17 @@ resource "kubernetes_deployment_v1" "workspace" {
         }
 
         container {
-          name              = "dev"
-          image             = "codercom/enterprise-base:ubuntu"
-          image_pull_policy = "Always"
+          name  = "dev"
+          image = var.image
+
+          # IfNotPresent, not Always. Always re-pulls on every workspace start,
+          # and those pulls leave through Cloud NAT -- so the whole cluster
+          # presents one source address to Docker Hub and shares its anonymous
+          # limit of 100 pulls per six hours, the same shared-address problem
+          # the Cloud Armor rate limit ran into. It also adds the pull to every
+          # cold start on a pool that scales to zero. Safe because the image is
+          # passed as a pinned tag; a mutable tag would now be cached per node.
+          image_pull_policy = "IfNotPresent"
           command           = ["sh", "-c", coder_agent.main.init_script]
 
           env {

@@ -8,7 +8,7 @@ readonly REQUIRED_TOOLS=(terraform gcloud kubectl helm pre-commit git)
 
 # Needed only for the coder: tasks -- owner bootstrap and template pushes --
 # which are separate deploys from the infrastructure apply. Reported, not fatal.
-readonly OPTIONAL_TOOLS=(coder)
+readonly OPTIONAL_TOOLS=(coder docker)
 
 main() {
   local missing=0 tool

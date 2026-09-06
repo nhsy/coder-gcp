@@ -25,7 +25,7 @@ module "network" {
         "coder-services" = var.services_cidr
       }
     }
-    # GCE workspaces from the gce-compute template. Separate from the GKE
+    # GCE workspaces from the gce template. Separate from the GKE
     # subnet so VM addresses do not eat into the node range and so workspace
     # traffic can be firewalled on its own.
     #

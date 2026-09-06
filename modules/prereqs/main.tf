@@ -29,6 +29,15 @@ resource "google_artifact_registry_repository" "default" {
   description   = "Coder control plane and workspace images"
   format        = "DOCKER"
 
+  # Workspace pods pull IfNotPresent, so a tag that changes content is a tag
+  # that means different things on different nodes -- the warm workspace node
+  # keeps its cached layers while a newly scaled one pulls the new image. Making
+  # tags immutable turns "always mirror to a fresh tag" from a discipline into
+  # something the registry enforces: re-pushing an existing tag fails.
+  docker_config {
+    immutable_tags = true
+  }
+
   depends_on = [google_project_service.default]
 }
 
@@ -115,7 +124,7 @@ resource "google_project_iam_member" "coderd" {
 ###
 # Workspace compute identity.
 #
-# The gce-compute template provisions GCE instances, and coderd runs the
+# The gce template provisions GCE instances, and coderd runs the
 # provisioner in-process -- so the template's google provider authenticates as
 # the coderd pod, through the Workload Identity binding modules/k8s creates.
 # Nothing else is needed to give it credentials; it needs permissions.
