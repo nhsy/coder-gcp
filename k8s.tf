@@ -21,6 +21,7 @@ module "k8s" {
   coder_chart_version    = var.coder_chart_version
   coder_replicas         = local.coder_replicas
   coder_resources        = var.coder_resources
+  postgres_resources     = var.postgres_resources
   coderd_service_account = module.prereqs.coderd_service_account_email
 
   postgres_chart_version = var.postgres_chart_version

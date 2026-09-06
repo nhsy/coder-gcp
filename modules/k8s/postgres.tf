@@ -39,6 +39,9 @@ resource "helm_release" "postgres" {
       password         = random_password.postgres[0].result
       storage_class    = kubernetes_storage_class_v1.workspace[0].metadata[0].name
       storage_size     = var.postgres_storage_size
+      cpu_request      = var.postgres_resources.cpu_request
+      cpu_limit        = var.postgres_resources.cpu_limit
+      memory           = var.postgres_resources.memory
     })
   ]
 }

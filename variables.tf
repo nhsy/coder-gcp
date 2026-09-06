@@ -175,6 +175,31 @@ variable "coder_resources" {
   }
 }
 
+variable "postgres_resources" {
+  description = "CPU and memory for the in-cluster PostgreSQL. Same shape as coder_resources: CPU requests a floor and may burst to its limit, memory is a single value because request must equal limit for it"
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+  default = {
+    # Same reasoning as coderd, one layer down. PostgreSQL idles at roughly 40m
+    # and then absorbs a burst of queries whenever coderd runs a build, so a
+    # single figure throttled it in 14% of scheduling periods -- latency handed
+    # straight back to the thing that was already the slowest part. Raising only
+    # the limit costs no reservation, so the scheduler still packs by 250m.
+    cpu_request = "250m"
+    cpu_limit   = "1000m"
+
+    # One value for the same reason as coderd: memory is incompressible, so a
+    # pod over its request can be OOM-killed while inside its own limit, and the
+    # type should make that unrepresentable. 1Gi is generous -- peak is under
+    # 100Mi -- but the headroom is free on an e2-standard-4 and this is the one
+    # stateful component in the deployment.
+    memory = "1Gi"
+  }
+}
+
 variable "postgres_chart_version" {
   description = "Version of the Bitnami PostgreSQL Helm chart. 15.5.38 ships PostgreSQL 16.4.0, matching the architecture's PG16 baseline and the pinned legacy image tag"
   type        = string

@@ -212,12 +212,16 @@ Requests are sized for the lab machine type, not for the reference architecture.
 | Workload | Request | Limit |
 |---|---|---|
 | `coderd` | 500m / 4Gi | 2000m / 4Gi (burstable CPU, fixed memory) |
-| PostgreSQL | 250m / 1Gi | 250m / 1Gi |
+| PostgreSQL | 250m / 1Gi | 1000m / 1Gi (burstable CPU, fixed memory) |
 | Workspace | half the chosen CPU / all the chosen memory | template parameter, up to 4 CPU / 8Gi |
 
 The reference architecture specifies `2000m` / `8Gi` for `coderd`. On the original `e2-standard-2` control nodes that would not schedule at all, leaving the pod `Pending` with no obvious cause — the most likely way a first deployment fails to start. The pool is now `e2-standard-4`, which fits one such replica but not the three a premium edition would ask for.
 
-**`coderd` is the one workload whose CPU request and limit differ.** Its load is bursty rather than sustained: `CODER_PROVISIONER_DAEMONS` forks a `terraform` process per concurrent build *into coderd's own cgroup*, so a single figure has to be either a reservation that sits idle between builds or a ceiling that throttles during them. At 500m for both it was the latter — measured at **48.6% of scheduling periods throttled**, which is what made template pushes and workspace builds slow. It now requests 500m and may burst to 2000m. Memory keeps request equal to limit, so the pod is Burstable only in the dimension where overrun means throttling rather than a kill; `var.coder_resources` exposes memory as a single value to make the unsafe shape unrepresentable. 4Gi, not 2Gi, because peak was 1.37Gi under light load with one workspace and concurrent provisioner processes are what close that gap.
+**`coderd` and PostgreSQL both request a CPU floor and burst above it.** Its load is bursty rather than sustained: `CODER_PROVISIONER_DAEMONS` forks a `terraform` process per concurrent build *into coderd's own cgroup*, so a single figure has to be either a reservation that sits idle between builds or a ceiling that throttles during them. At 500m for both it was the latter — measured at **48.6% of scheduling periods throttled**, which is what made template pushes and workspace builds slow. It now requests 500m and may burst to 2000m. Memory keeps request equal to limit, so the pod is Burstable only in the dimension where overrun means throttling rather than a kill; `var.coder_resources` exposes memory as a single value to make the unsafe shape unrepresentable. 4Gi, not 2Gi, because peak was 1.37Gi under light load with one workspace and concurrent provisioner processes are what close that gap.
+
+PostgreSQL had the same problem one layer down, and `var.postgres_resources` takes the same shape. It idles near `40m` and then absorbs a burst of queries whenever coderd runs a build, so a fixed `250m` throttled it in **14% of scheduling periods** — latency handed straight back to the component that was already the slowest. Its request is unchanged, so the scheduler still packs by `250m`; only the ceiling moved. Its memory is left at `1Gi` against a peak under `100Mi`, because the headroom costs nothing on an `e2-standard-4` and this is the one stateful component in the deployment.
+
+Neither figure was guessed. Both came from reading `cpu.stat` in the running pods' cgroups — `kubectl top` reports an instantaneous sample and showed both workloads looking comfortably idle while they were in fact being throttled in a large fraction of scheduling periods.
 
 ### Workspace requests track the node, not a fixed floor
 

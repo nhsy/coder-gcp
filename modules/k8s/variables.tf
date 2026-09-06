@@ -68,6 +68,14 @@ variable "coder_resources" {
   })
 }
 
+variable "postgres_resources" {
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+}
+
 variable "coderd_service_account" {
   type = string
 }

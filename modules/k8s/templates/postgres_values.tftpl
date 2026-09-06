@@ -29,13 +29,15 @@ primary:
       value: control
       effect: NoSchedule
 
+  # CPU may burst above its request; memory may not, so its request equals its
+  # limit. Exceeding a CPU limit throttles, exceeding a memory limit is a kill.
   resources:
     requests:
-      cpu: 250m
-      memory: 1Gi
+      cpu: "${cpu_request}"
+      memory: "${memory}"
     limits:
-      cpu: 250m
-      memory: 1Gi
+      cpu: "${cpu_limit}"
+      memory: "${memory}"
 
 metrics:
   enabled: false

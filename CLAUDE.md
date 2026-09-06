@@ -209,6 +209,24 @@ version issue — it behaves identically on a CLI matching the server build.
 **Do not set `dir` on `coder_agent`.** The provider deprecated it, and it defaults to `$HOME`, which is
 already `/home/coder`. Setting it only produces warnings on every template push.
 
+### CPU bursts, memory does not
+
+`var.coder_resources` and `var.postgres_resources` both carry `cpu_request`, `cpu_limit` and a single
+`memory`. The asymmetry is the point. Exceeding a CPU limit throttles; exceeding a memory limit is a
+kill, and a pod above its memory *request* can be OOM-killed while still inside its own limit. So
+memory is one value — request equals limit by construction, and the unsafe shape cannot be expressed
+— while CPU reserves a floor and borrows idle capacity above it.
+
+Both workloads are bursty in the same way and were throttled because of it: `coderd` in **48.6%** of
+scheduling periods, PostgreSQL in **14%**. `CODER_PROVISIONER_DAEMONS` forks a `terraform` process per
+concurrent build into `coderd`'s own cgroup, and each build then hammers the database, so a single
+CPU figure is either a reservation idling between builds or a ceiling throttling during them. Raising
+only the limits left the requests — and therefore the scheduler's packing — untouched.
+
+**`kubectl top` will not show you this.** It reports an instantaneous sample, and both workloads
+looked comfortably idle while being throttled. The evidence is `cpu.stat` in the pod's cgroup:
+`nr_throttled`/`nr_periods`. Check there before concluding a slow control plane is not resource-bound.
+
 ### The Cloud SQL seam
 
 `coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. Migrating means changing `modules/k8s/postgres.tf` and that secret's value — `coder.tf` is untouched. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch. The in-cluster database is the single-zone component of the deployment: its PVC pins it to a zone regardless of how the control pool spreads.
