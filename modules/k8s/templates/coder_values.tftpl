@@ -27,12 +27,14 @@ coder:
   # Guaranteed QoS, sized for the lab machine type. The reference architecture
   # asks for 2000m/8Gi, which will not schedule on an e2-standard-2 and leaves
   # coderd Pending with no obvious cause.
+  # CPU may burst above its request; memory may not, so its request equals its
+  # limit. Exceeding a CPU limit throttles, exceeding a memory limit is a kill.
   resources:
     requests:
-      cpu: "${cpu}"
+      cpu: "${cpu_request}"
       memory: "${memory}"
     limits:
-      cpu: "${cpu}"
+      cpu: "${cpu_limit}"
       memory: "${memory}"
 
   nodeSelector:

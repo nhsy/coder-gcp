@@ -20,7 +20,8 @@ resource "helm_release" "coder" {
   values = [
     templatefile("${path.module}/templates/coder_values.tftpl", {
       replicas             = var.coder_replicas
-      cpu                  = var.coder_resources.cpu
+      cpu_request          = var.coder_resources.cpu_request
+      cpu_limit            = var.coder_resources.cpu_limit
       memory               = var.coder_resources.memory
       service_account_name = kubernetes_service_account_v1.coder[0].metadata[0].name
       access_url           = var.coder_url

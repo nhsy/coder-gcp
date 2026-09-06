@@ -62,8 +62,9 @@ variable "coder_replicas" {
 
 variable "coder_resources" {
   type = object({
-    cpu    = string
-    memory = string
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
   })
 }
 

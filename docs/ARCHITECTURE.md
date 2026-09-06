@@ -197,7 +197,7 @@ Per-zone pools earn their keep when machine type availability varies by zone —
 
 That is a licensing constraint rather than a sizing one. More than one `coderd` requires the replicas to coordinate — shared agent connections and a single leader for background work — and that coordination is a Premium feature, absent from the AGPL build deployed here (`coder licenses` is not even a subcommand of this binary). Extra replicas without it are not high availability.
 
-Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is a one-word tfvars change. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — 500m/2Gi against the reference architecture's 2000m/8Gi — because three replicas at the reference figures would not fit the lab's control pool.
+Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is a one-word tfvars change. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — a 500m request against the reference architecture's 2000m — because three replicas at the reference figures would not fit the lab's control pool.
 
 There is deliberately **no PodDisruptionBudget**: chart 2.37.0 exposes no value for one, and the `coder.podDisruptionBudget` key that looks like it should work is silently ignored. Adding real protection means a separate `kubernetes_pod_disruption_budget_v1` resource, which is not currently declared.
 
@@ -211,11 +211,13 @@ Requests are sized for the lab machine type, not for the reference architecture.
 
 | Workload | Request | Limit |
 |---|---|---|
-| `coderd` | 500m / 2Gi | 500m / 2Gi (guaranteed QoS) |
+| `coderd` | 500m / 4Gi | 2000m / 4Gi (burstable CPU, fixed memory) |
 | PostgreSQL | 250m / 1Gi | 250m / 1Gi |
 | Workspace | half the chosen CPU / all the chosen memory | template parameter, up to 4 CPU / 8Gi |
 
 The reference architecture specifies `2000m` / `8Gi` for `coderd`. On the original `e2-standard-2` control nodes that would not schedule at all, leaving the pod `Pending` with no obvious cause — the most likely way a first deployment fails to start. The pool is now `e2-standard-4`, which fits one such replica but not the three a premium edition would ask for.
+
+**`coderd` is the one workload whose CPU request and limit differ.** Its load is bursty rather than sustained: `CODER_PROVISIONER_DAEMONS` forks a `terraform` process per concurrent build *into coderd's own cgroup*, so a single figure has to be either a reservation that sits idle between builds or a ceiling that throttles during them. At 500m for both it was the latter — measured at **48.6% of scheduling periods throttled**, which is what made template pushes and workspace builds slow. It now requests 500m and may burst to 2000m. Memory keeps request equal to limit, so the pod is Burstable only in the dimension where overrun means throttling rather than a kill; `var.coder_resources` exposes memory as a single value to make the unsafe shape unrepresentable. 4Gi, not 2Gi, because peak was 1.37Gi under light load with one workspace and concurrent provisioner processes are what close that gap.
 
 ### Workspace requests track the node, not a fixed floor
 

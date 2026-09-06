@@ -146,14 +146,32 @@ variable "coder_replicas" {
 }
 
 variable "coder_resources" {
-  description = "CPU and memory for coderd. Request equals limit for guaranteed QoS; sized for the lab machine type, not the reference architecture"
+  description = "CPU and memory for coderd. CPU requests a floor and may burst to its limit; memory is a single value because request must equal limit for it. Sized for the lab machine type, not the reference architecture"
   type = object({
-    cpu    = string
-    memory = string
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
   })
   default = {
-    cpu    = "500m"
-    memory = "2Gi"
+    # CPU is requested and limited separately because coderd's load is bursty,
+    # not sustained. CODER_PROVISIONER_DAEMONS forks a terraform process per
+    # concurrent build *into coderd's own cgroup*, so a single figure has to be
+    # either a reservation that sits idle between builds or a ceiling that
+    # throttles during them. At 500m for both, coderd was throttled in 48.6% of
+    # scheduling periods -- which is what made template pushes and workspace
+    # builds slow.
+    cpu_request = "500m"
+    cpu_limit   = "2000m"
+
+    # One value, deliberately: memory is incompressible, so a pod over its
+    # request can be OOM-killed while inside its own limit. Equal request and
+    # limit is the only safe shape, and making that impossible to get wrong is
+    # worth more than the flexibility. 4Gi, not 2Gi: peak was 1.37Gi under light
+    # load with one workspace -- 68% of the old limit -- and three concurrent
+    # provisioner terraform processes are what close that gap. The control nodes
+    # have the headroom, and an OOM here takes the control plane down rather
+    # than merely slowing it.
+    memory = "4Gi"
   }
 }
 
