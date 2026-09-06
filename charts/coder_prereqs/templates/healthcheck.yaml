@@ -1,0 +1,16 @@
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ .Values.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.serviceName }}
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        requestPath: {{ .Values.healthCheckPath | quote }}
+        port: {{ .Values.healthCheckPort }}

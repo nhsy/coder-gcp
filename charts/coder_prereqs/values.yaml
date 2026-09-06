@@ -1,0 +1,21 @@
+namespace: coder
+gatewayName: coder
+serviceName: coder
+servicePort: 80
+
+fqdn: ""
+wildcardFqdn: ""
+
+certificateMapName: ""
+lbIpAddressName: ""
+securityPolicyName: ""
+
+# Web terminals, IDE tunnels and agent connections are long-lived websockets.
+# The Google load balancer default of 30s severs them.
+backendTimeoutSec: 86400
+drainingTimeoutSec: 300
+
+healthCheckPath: /healthz
+healthCheckPort: 8080
+
+prometheusPort: 2112

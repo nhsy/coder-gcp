@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["namespace", "gatewayName", "serviceName", "fqdn", "wildcardFqdn", "certificateMapName", "lbIpAddressName"],
+  "properties": {
+    "namespace": { "type": "string", "minLength": 1 },
+    "gatewayName": { "type": "string", "minLength": 1 },
+    "serviceName": { "type": "string", "minLength": 1 },
+    "servicePort": { "type": "integer", "minimum": 1 },
+    "fqdn": { "type": "string", "minLength": 1 },
+    "wildcardFqdn": { "type": "string", "minLength": 1 },
+    "certificateMapName": { "type": "string", "minLength": 1 },
+    "lbIpAddressName": { "type": "string", "minLength": 1 },
+    "securityPolicyName": { "type": "string" },
+    "backendTimeoutSec": { "type": "integer", "minimum": 1 },
+    "drainingTimeoutSec": { "type": "integer", "minimum": 1 },
+    "healthCheckPath": { "type": "string" },
+    "healthCheckPort": { "type": "integer" },
+    "prometheusPort": { "type": "integer" }
+  }
+}

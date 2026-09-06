@@ -1,0 +1,21 @@
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ .Values.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.serviceName }}
+  default:
+    # Long-lived websockets: web terminal, IDE tunnels, agent coordination.
+    timeoutSec: {{ .Values.backendTimeoutSec }}
+    connectionDraining:
+      drainingTimeoutSec: {{ .Values.drainingTimeoutSec }}
+    {{- if .Values.securityPolicyName }}
+    securityPolicy: {{ .Values.securityPolicyName | quote }}
+    {{- end }}
+    logging:
+      enabled: true
+      sampleRate: 1000000

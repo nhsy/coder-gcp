@@ -1,0 +1,6 @@
+apiVersion: v2
+name: coder-prereqs
+description: GKE Gateway API objects fronting the Coder control plane
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
