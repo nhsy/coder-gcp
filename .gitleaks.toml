@@ -17,3 +17,19 @@ paths = [
   '''\.tfstate\.d/''',
   '''\.plan$''',
 ]
+
+# Same reasoning, different directory. .tmp is where the conventions in
+# CLAUDE.md tell you to redirect large command output, and a `terraform plan`
+# touching the Postgres Helm release writes the generated password into that
+# log. The directory is gitignored, so nothing in it can reach a commit, but
+# `gitleaks dir` walks the working tree and would fail `task lint` after any
+# such run until the logs were cleared.
+#
+# Note what this does not do: the secrets are still on disk. `task clean`
+# removes them, and it is worth running after a plan or apply rather than
+# leaving credentials in a log file indefinitely.
+[[allowlists]]
+description = "Scratch directory for command output"
+paths = [
+  '''(^|/)\.tmp/''',
+]
