@@ -1,0 +1,157 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Terraform for a [Coder](https://coder.com) control plane on GKE Standard, with developer workspaces as pods on a separate autoscaling node pool. `docs/ARCHITECTURE.md` is the as-built reference and explains *why* for most of what follows — read the relevant section before changing infrastructure behaviour.
+
+This is a **demo lab** build: it follows the reference architecture's topology but not its sizing. Every value is a variable, so production figures stay reachable from the same code.
+
+## Commands
+
+Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot.
+
+| Command | Purpose |
+|---|---|
+| `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
+| `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh` |
+| `task test` | `terraform validate` + `terraform plan` |
+| `task test:all` | `task test` plus Helm lint/template of `charts/coder_prereqs` |
+| `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
+| `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone. |
+
+There is no unit test suite — verification is `validate` + `plan` + Helm rendering. To check a single module in isolation, target it: `task plan -- -target=module.gke`.
+
+**Every terraform task passes through anything after `--`**, so ad-hoc flags need no Taskfile change:
+
+```bash
+task prereqs -- -auto-approve
+task apply   -- -auto-approve -refresh=false
+task gke     -- -replace='module.gke.google_container_node_pool.default["control"]'
+task all     -- -auto-approve      # CLI_ARGS is global, so this reaches every phase
+```
+
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task credentials`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task armor-check`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
+
+The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
+
+### Bootstrapping the owner account
+
+`task all` leaves a deployment with **no users**, and `coder templates push` needs a session, so the stack is not usable until:
+
+```
+task coder:admin-secrets → task coder:init → task coder:template:push
+```
+
+`coder login` doubles as the first-user bootstrap when given the `CODER_FIRST_USER_*` environment, which is what `scripts/coder-init.sh` does. Two things make it safe to re-run: it probes `GET /api/v2/users/first` first (404 = unclaimed, 200 = already owned, anything else = a reachability fault worth reporting rather than a user worth creating), and `coder-admin-secrets.sh` refuses to add a second password version, since rotating the secret behind an existing account only puts the two out of step.
+
+The split of where the credentials live is deliberate. **The password is generated into Secret Manager and never typed** — `modules/prereqs` creates its shell but no version, because a `google_secret_manager_secret_version` would mean somebody chose the value and it exists in a file or in state. The email and username are the opposite: configuration rather than credentials, authoritative in `environments/dev.tfvars`, with Terraform writing them into their secrets so the owner identity is recoverable without the repository. Edit the tfvars, re-run `task prereqs`, and the secrets follow — they cannot drift.
+
+That leaves the two values read two ways, which is intended: the Taskfile pulls them from the tfvars file with `awk` like `PROJECT` and `DOMAIN`, so `task coder:init` works after a targeted apply, while `modules/prereqs` consumes the same variables through `prereqs.tf`. The password reaches the CLI **by environment, never as a flag**: `--first-user-password` on a command line is visible in `ps` to every user on the machine.
+
+These tasks are deliberately outside `task all`: they depend on DNS, TLS and a healthy load balancer, none of which the infrastructure apply waits for.
+
+## Applying: the phased sequence
+
+```
+task init → prereqs → nameservers → (delegate at registrar) → network → gke → credentials → k8s → apply
+```
+
+`task all` runs it; `task destroy` tears down innermost-first.
+
+The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**. Two mechanisms resolve that, and both must be preserved when adding resources:
+
+1. `-target=module.<name>` restricts the graph. Targeting is cumulative — each module consumes the previous one's outputs, so `-target=module.gke` implicitly includes `prereqs` and `network`.
+2. `-var create_k8s=false` short-circuits every `count` in `modules/k8s` for the pre-cluster phases. **Any new resource in `modules/k8s` needs `count = var.create ? 1 : 0`**, or the pre-cluster phases break.
+
+Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. That is expected here, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
+
+Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run. **The operational tasks therefore take the domain and project from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone; scripts under `scripts/` take them as arguments for the same reason.
+
+## Architecture
+
+Four modules, applied in dependency order, each consuming the previous one's outputs:
+
+| Module | Owns |
+|---|---|
+| `modules/prereqs` | Project APIs, public DNS zone, the load balancer's static global address and its apex/wildcard A records, Artifact Registry, service accounts, Secret Manager shells |
+| `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
+| `modules/gke` | Regional GKE Standard cluster; node pools driven by one map variable |
+| `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
+
+Plus `charts/coder_prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` (workspace template, pushed with `task coder:template:push`), and `environments/dev.tfvars` (all lab sizing).
+
+### Node pools are one map variable
+
+`var.node_pools` in `environments/dev.tfvars` drives everything. `prereqs.tf:9` derives `node_pool_names = keys(var.node_pools)`, `modules/prereqs` does `for_each` over that to create one service account and its IAM bindings per pool, and `modules/gke` looks the identity up by the same key. **Adding a pool is a tfvars-only change** — no module code.
+
+Per-pool identities exist because `service_account` is immutable on `google_container_node_pool`: adopting them later would force replacement of every pool. Roles are identical across pools today; the split buys audit attribution and the ability to diverge without a rebuild.
+
+`node_count` is **per zone** on a regional cluster, so `node_count = 1` is three nodes — and so are `min_count`/`max_count`, which is the easier one to get wrong: `min_count = 1` on a three-zone pool is three idle machines, not one.
+
+Pin a pool with `single_zone = true` rather than naming a zone. `local.node_pools` in `main.tf` fills `node_locations` from `data.google_compute_zones.available.names[0]`, so the pin follows `var.region`; an explicit `node_locations` overrides it. The `workspaces` pool is pinned and runs `min_count = 1`, keeping one warm node so the first workspace start of the day skips a ~2 minute cold start. That also removes a real failure mode: `coder-workspace-ssd` binds `WaitForFirstConsumer`, so a home volume is stuck in whichever zone its pod first landed in, and across a multi-zone pool a restarted workspace can have its node scaled up in the wrong one.
+
+### Placement is by nodeSelector, not by taints
+
+`coderd` and workspace pods are placed by the `coder.com/pool` label (`modules/k8s/templates/coder_values.tftpl`, `coder-templates/kubernetes/main.tf`). Pool taints are belt-and-braces on top of that.
+
+**The `control` pool must stay untainted.** GKE's managed addons — `kube-dns`, `metrics-server`, `konnectivity-agent`, `l7-default-backend`, `event-exporter`, `gmp-operator` — tolerate only `CriticalAddonsOnly` and `components.gke.io/gke-managed-components`. Since `remove_default_node_pool = true` deletes the one untainted pool they would otherwise land on, tainting every declared pool leaves every addon `Pending` cluster-wide while DaemonSets keep running normally. The failure looks like a scheduling puzzle and is really a taint problem. See the comment on the `control` pool in `dev.tfvars`.
+
+### Edition drives the replica count
+
+`var.coder_edition` is `community` or `premium`, validated to reject anything else, and `local.coder_replicas` in `main.tf` derives the count from it: **one replica for community, three for premium**. Extra `coderd` replicas only buy availability if they can coordinate — shared agent connections, a single leader for background work — and that coordination is licensed, so on the AGPL build they are cost and a scheduling constraint without the availability they imply. `var.coder_replicas` overrides the pairing and is null by default.
+
+### Two workspace templates
+
+`coder-templates/kubernetes` runs workspaces as pods; `coder-templates/gce-compute` runs them as GCE
+VMs for work a pod cannot do. Users pick at create time. Push them with `task coder:template:push` and
+`task coder:template:push:gce` (or `:all`); create with `task coder:create -- <name> --template <t>`.
+
+The VM path needs three things the pod path does not, all in `modules/prereqs`:
+
+- **`coderWorkspaceCompute_<id>`**, a custom role with instance and disk verbs only. Never use
+  `roles/compute.instanceAdmin.v1` here — it is project-wide and covers the GKE node VMs.
+- **`workspace-vm-<id>`**, a service account holding **no roles at all**. It exists purely so the
+  metadata server will mint an instance identity token, which is what lets the agent use
+  `auth = "google-instance-identity"` rather than a token sitting in readable instance metadata.
+  `coderd` holds `roles/iam.serviceAccountUser` on it, because attaching a service account to an
+  instance is privileged in its own right.
+- **`workspace-snet-<id>`** with Private Google Access on. VMs have no external IP, so without it every
+  `*.googleapis.com` call would route out through Cloud NAT and back over the internet, consuming NAT
+  ports shared with the GKE nodes. It does **not** cover agent registration: that hairpins through NAT
+  past Cloud Armor like everything else.
+
+`task coder:template:push:gce` reads `terraform output` for the subnet and service account names, which
+carry the random suffix. That is a deliberate exception to the tfvars-via-`awk` rule above — a template
+push necessarily happens after the full stack is up — and it is a task-level var so the lookup does not
+run on every `task` invocation.
+
+**The agent's `init_script` is passed base64-encoded.** Inlining it into `bash -c` needs an escaping
+scheme that survives Terraform *and* the shell; getting it wrong collapses the script to one line and
+presents as `BINARY_DIR: unbound variable` on the serial console, not as a quoting error.
+
+### The Cloud SQL seam
+
+`coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. Migrating means changing `modules/k8s/postgres.tf` and that secret's value — `coder.tf` is untouched. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch. The in-cluster database is the single-zone component of the deployment: its PVC pins it to a zone regardless of how the control pool spreads.
+
+### Ingress and TLS
+
+Gateway API (not Ingress), fronted by Cloud Armor, with Certificate Manager for TLS. The operator's public IP is discovered at plan time via `data.http.management_ip` and allowlisted on both the GKE control plane and the Cloud Armor policy, alongside the static NAT addresses — **the NAT IPs are load-bearing**, because in-cluster traffic reaching the public Coder URL hairpins out through them. `task armor-check` proves that path from inside the cluster (expect 200, not 403); `task gateway-check` is the outside-in counterpart, proving public DNS, TLS and the management-IP allowlist from your machine.
+
+**The Cloud Armor rule allows, it does not throttle.** A 100 req/min `enforce_on_key = "IP"` limit used to sit on the allowlist rule and was removed: the NAT hairpin means the whole cluster shares one source address, so a per-IP threshold is a whole-cluster threshold that ordinary use crosses. It surfaced as 429s and as `coder templates push` failing with an empty error after a successful plan. Any future limit needs a key that distinguishes callers.
+
+The static global address and the A records that resolve to it live in `modules/prereqs`, not with the Gateway — the records belong with the zone, and routing them through `modules/k8s` would be a module cycle. `modules/k8s` consumes the reserved name as `var.lb_ip_address_name`. A consequence worth knowing: DNS resolves from `task prereqs` onward, well before the load balancer behind it exists.
+
+## Gotchas
+
+- **DNS delegation is a manual, blocking step.** `modules/prereqs` creates the zone, but it is authoritative for nothing until its nameservers are registered at the registrar. Certificate Manager cannot validate its DNS authorization until delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error. Run `task nameservers` then `task delegation-check` after `task prereqs`, before `task k8s`.
+- **Bitnami images must be pinned to `bitnamilegacy/`.** Since August 2025 the primary Bitnami catalogue publishes only a rolling `latest` tag for free use. The charts' own default image tags no longer exist on Docker Hub, so any values typo that drops an `image:` override surfaces as `ImagePullBackOff` on a tag that looks correct.
+- **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them. State deletion lives behind `task clean:state`, which prompts and refuses while state still manages resources. `task destroy` is what you actually want.
+- **Chart keys that look right but are silently ignored**: `serviceAccount.create: false` (use `disableCreate: true`, or the chart renders a colliding `ServiceAccount`) and `coder.podDisruptionBudget` (there is deliberately no PDB; adding one needs a separate `kubernetes_pod_disruption_budget_v1`).
+- Every Kubernetes resource uses the `_v1` suffix — unversioned names are deprecated in kubernetes provider 3.0.
+- Two data sources in `modules/prereqs` read through APIs the same module enables, so they carry explicit `depends_on` to defer the read to apply time. Without it the first plan against a fresh project fails with `SERVICE_DISABLED`.
+
+## Conventions
+
+- Scripts over 20 lines live in `scripts/`, are invoked from the Taskfile, use `#!/bin/bash` with `set -euo pipefail`, and must pass `shellcheck`.
+- Pre-commit hooks (`terraform_fmt`, `terraform_validate`, `terraform_tflint`, `gitleaks`, `shellcheck`) gate every commit. Never bypass with `--no-verify`.
+- Large command output goes to `.tmp/` and is inspected with `grep`/`tail` rather than read wholesale.

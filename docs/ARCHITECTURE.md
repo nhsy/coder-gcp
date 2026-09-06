@@ -1,0 +1,495 @@
+# Architecture
+
+As-built description of the Coder on GKE deployment in this repository.
+
+This documents what the Terraform actually creates. It derives from a target-state design sized for 1,000 users; where the two differ, this document is authoritative for the code, and [Divergences from the reference architecture](#divergences-from-the-reference-architecture) explains why.
+
+---
+
+## 1. Overview
+
+A single Google Cloud project hosts a regional GKE Standard cluster. The Coder control plane (`coderd`) runs as a Deployment on a static node pool; developer workspaces run as pods on a separate pool that autoscales from zero. PostgreSQL runs in-cluster as a Helm release. Traffic enters through a global external Application Load Balancer configured via Gateway API, protected by Cloud Armor and terminated with a Certificate Manager wildcard certificate.
+
+```
+  Developer                Google Cloud -- project: my-project-id
+  (browser, CLI,
+   VS Code)      Cloud DNS (public zone)    Certificate Manager
+      |               |                          |
+      |               v                          v
+      +----->  Global External ALB  <----  Cloud Armor
+                      |  (TLS, websockets, HTTP/2)
+                      v
+       +------------- GKE Standard, regional, private nodes -------------+
+       |  ns: coder                          [PSA: restricted]           |
+       |    Gateway  ->  HTTPRoute  ->  Service "coder"                  |
+       |                                    |                           |
+       |    +-----------------+     +----------------+                  |
+       |    |  coderd  x2     |<--->|  postgresql    |                   |
+       |    |  (in-process    |     |  (Helm, PVC)   |                   |
+       |    |   provisioners) |     +----------------+                   |
+       |    +-----------------+                                          |
+       |    node pool: control (e2-standard-2, static, 1 per zone)       |
+       |                                                                 |
+       |  ns: coder-workspaces               [PSA: baseline]             |
+       |    +---------+  +---------+                                     |
+       |    | ws pod  |  | ws pod  |   NetworkPolicy: default-deny        |
+       |    | +agent  |  | +agent  |   ingress, metadata server blocked   |
+       |    | +PVC    |  | +PVC    |                                      |
+       |    +---------+  +---------+                                     |
+       |    node pool: workspaces (e2-standard-4, autoscale 0 -> 2/zone) |
+       +------------------------------------------------------------------+
+                      |                          |
+                      v                          v
+              Cloud NAT (static IPs)     Artifact Registry
+                      |                  Secret Manager
+                      v
+              git forges, package registries
+```
+
+### Component responsibilities
+
+| Component | Runs as | Notes |
+|---|---|---|
+| `coderd` | Deployment, 1 replica | Dashboard, REST API, websocket relay, agent coordination. The only component that talks to the database. Filesystem is ephemeral. |
+| `provisionerd` | In-process inside `coderd` | `CODER_PROVISIONER_DAEMONS=3`. External provisioners are a Premium feature and are not deployed. |
+| Workspace agent | Process inside each workspace pod | Dials out to `coderd`; workspaces need no inbound ports. |
+| Workspace (pod) | Deployment + PVC | Created by the Terraform template in `coder-templates/kubernetes`. |
+| Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce-compute`. Off-cluster, so unaffected by node pool scaling. |
+| PostgreSQL | Helm release, single primary + PVC | System of record. Swappable for Cloud SQL — see [§7](#7-data-layer). |
+
+---
+
+## 2. Project and identity
+
+Everything lands in one project (`var.project`). No Shared VPC, no host/service split, no separate non-production project.
+
+Service accounts are created in `modules/prereqs`. No service account keys exist anywhere.
+
+| Service account | Bound to | Roles |
+|---|---|---|
+| `coder-node-control-<id>` | `control` node pool | `artifactregistry.reader`, `logging.logWriter`, `monitoring.metricWriter`, `stackdriver.resourceMetadata.writer` |
+| `coder-node-workspaces-<id>` | `workspaces` node pool | same set |
+| `coderd-<id>` | KSA `coder/coder` via Workload Identity | `secretmanager.secretAccessor`, `monitoring.metricWriter` |
+| `coder-db-<id>` | Cloud SQL Auth Proxy (unused until the migration) | `cloudsql.client` |
+| *(none)* | — | The default Compute Engine service account is deliberately unused; it is over-privileged for node identity. |
+
+### One node identity per pool
+
+Node service accounts are created with `for_each` over the `node_pools` keys, so adding a pool to `dev.tfvars` creates its identity automatically and `modules/gke` looks it up by the same key.
+
+The roles are **identical across pools today** — they are the standard set a GKE node needs to function, so this is not privilege reduction, and it would be misleading to present it as such. What it buys is:
+
+- **Audit attribution.** Node activity is traceable to the pool it came from rather than to one cluster-wide identity.
+- **The ability to diverge later without a rebuild.** `service_account` is immutable on `google_container_node_pool`, so moving from a shared identity to per-pool identities forces replacement of every pool. Doing it up front means a future decision to restrict, say, workspace nodes' Artifact Registry access is a role change rather than a cluster rebuild.
+
+The split matters because the pools have genuinely different trust levels: control nodes run `coderd` and the database, workspace nodes run untrusted developer code.
+
+The `coderd` Kubernetes service account is created by Terraform rather than the Helm chart, so the Workload Identity annotation and the IAM binding stay in one place. The chart key for this is `serviceAccount.disableCreate: true` — `create: false` looks plausible but is silently ignored, and the chart then renders its own `ServiceAccount` named `coder`, colliding with the Terraform-managed one and failing the release.
+
+Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` and `coder-license`. Versions are populated out of band.
+
+---
+
+## 3. Network
+
+| Resource | Value | Notes |
+|---|---|---|
+| VPC | `vpc-<id>`, custom mode | |
+| GKE subnet | `10.64.0.0/22` | Nodes; private Google access, flow logs at 50% |
+| Secondary range `coder-pods` | `10.80.0.0/17` | Sized for workspace density |
+| Secondary range `coder-services` | `10.65.0.0/22` | |
+| Proxy subnet | `10.66.0.0/23` | `GLOBAL_MANAGED_PROXY`, for the external ALB |
+| Control plane | `172.16.0.32/28` | Private endpoint |
+| Cloud NAT | Static, `nat_ip_count` addresses (default 2) | Egress for private nodes |
+
+### Static NAT addresses are load-bearing
+
+Cloud NAT uses `MANUAL_ONLY` allocation with reserved `google_compute_address` resources rather than `AUTO_ONLY`. This is not a preference — the addresses must be referenceable, because they appear in two allowlists.
+
+`coderd` and every workspace agent are configured with the public `CODER_ACCESS_URL`. In-cluster DNS resolves that to the load balancer's global address, so the traffic leaves the VPC through Cloud NAT and re-enters through the ALB. It is not a loopback. Cloud Armor sees the NAT address as the client, and the GKE control plane sees it for anything in-cluster reaching the public endpoint.
+
+Both allowlists derive from one expression in `main.tf`:
+
+```hcl
+base_admin_cidrs            = concat([local.management_ip], local.nat_cidrs)
+coder_allowed_cidrs         = concat(local.base_admin_cidrs, var.coder_client_cidrs)
+management_authorized_cidrs = concat(local.base_admin_cidrs, var.authorized_networks)
+```
+
+**The allowlist rule does not rate limit, deliberately.** It did — `throttle` at 100 req/min with `exceed_action = deny(429)` — and the reason it had to go is `enforce_on_key = "IP"`. Cloud Armor counts against the source address it observes, and everything inside the cluster arrives from the same handful of Cloud NAT addresses: `coderd`, every workspace agent and every in-cluster call to the public URL share a single key. A per-IP threshold is therefore a whole-cluster threshold, and ordinary use crosses it — a dashboard load with its websockets, or a `coder templates push`, is enough to start returning 429 to traffic that is already allowlisted. The observed failure was a template push dying with an empty error message after its Terraform plan had succeeded.
+
+Restoring a limit means keying on something that distinguishes callers, not raising the number; the NAT hairpin makes the source address useless as an identity. Ingress is already confined to the allowlist, which is what bounds exposure here.
+
+The rule ordering still matters for the same reason it always did. Cloud Armor stops at the first rule whose match succeeds, so any future throttle matching `*` with `conform_action = "allow"` would admit every source under the threshold and leave the default deny unreachable — an allowlist that enforces nothing.
+
+Omitting the NAT addresses produces a deployment that is reachable from a browser while agents silently fail to register — presenting as workspaces stuck starting rather than as an access-control error.
+
+`local.management_ip` comes from `data.http.management_ip` unless `management_ip_override` is set. It is re-read on every plan, so changing networks produces a diff in both allowlists and revokes your own control plane access until the next apply.
+
+Each half of that path has its own check, and they are only useful as a pair. `task armor-check` curls the public Coder URL from a pod inside the cluster, so it exercises the NAT hairpin. `task gateway-check` curls the apex and a wildcard label from the operator's machine, so it exercises `local.management_ip` — and, incidentally, public resolution and the served certificate chain. One passing while the other fails localises the gap to a single allowlist entry.
+
+### Firewall and policy
+
+A single firewall rule permits the GKE control plane to reach node webhook ports (8443, 9443, 15017); private clusters otherwise fail admission webhook calls. Pod-level rules are handled by Dataplane V2 NetworkPolicy — see [§9](#9-security-posture).
+
+---
+
+## 4. Ingress, TLS and load balancing
+
+Gateway API rather than the classic Ingress controller, using `gatewayClassName: gke-l7-global-external-managed`. The objects live in the local Helm chart `charts/coder_prereqs` because they are GKE-specific CRDs; managing them with `kubernetes_manifest` would require a live API server at plan time and break the phased workflow described in [§10](#10-phased-apply).
+
+| Object | Purpose |
+|---|---|
+| `Gateway` | Two HTTPS listeners — apex and wildcard — bound to the static global address and the certificate map |
+| `HTTPRoute` | Both hostnames to the `coder` Service |
+| `GCPBackendPolicy` | **`timeoutSec: 86400`**, connection draining, Cloud Armor policy reference |
+| `HealthCheckPolicy` | HTTP `/healthz` on 8080 |
+| `PodMonitoring` | Google Managed Prometheus scrape of `:2112` |
+
+The backend timeout is the setting most likely to be overlooked. The Google load balancer defaults to 30 seconds, which severs web terminals, IDE tunnels and agent connections — all long-lived websockets.
+
+`externalTrafficPolicy` is not used to preserve client IPs; instead `coderd` trusts `X-Forwarded-For` from the Google proxy ranges (`130.211.0.0/22`, `35.191.0.0/16`), so the audit log records real client addresses.
+
+### TLS
+
+Certificate Manager, issued by Google Trust Services, validated by DNS. Not cert-manager, not Let's Encrypt, and nothing self-signed.
+
+1. `google_certificate_manager_dns_authorization` on the apex — a single authorization covers both the apex and its wildcard
+2. `google_dns_record_set` writes the validation record into the zone this stack creates
+3. `google_certificate_manager_certificate` for `["coder.<domain>", "*.coder.<domain>"]`
+4. `google_certificate_manager_certificate_map` + entry, referenced by the Gateway annotation
+
+Certificate Manager is required rather than preferred: classic Google-managed certificates cannot issue wildcards, and Coder's per-workspace applications are served from the wildcard. Without it, workspace apps fall back to path-based routing, which breaks some IDE integrations.
+
+Traffic between the ALB and `coderd` is plain HTTP inside the VPC. Coder imposes no TLS requirement on its backend.
+
+### DNS
+
+`modules/prereqs` owns the whole of DNS: the public managed zone, the static global address the load balancer fronts Coder on, and the apex and wildcard A records pointing at it.
+
+The address is reserved here rather than beside the Gateway in `modules/k8s` because the A records belong with the zone, and the zone is created here. Declaring the address in `modules/k8s` and feeding its name back to `modules/prereqs` would be a cycle, since `modules/k8s` already consumes this module's outputs. Reserving it in phase 1 has a second benefit: the address is known before the cluster exists, so the records can propagate while the rest of the stack is built. `modules/k8s` receives the reserved name as `var.lb_ip_address_name` and hands it to the Gateway.
+
+A newly created zone is authoritative for nothing until its nameservers are registered at the registrar. Until that delegation resolves, the DNS authorization cannot validate and the certificate remains in `PROVISIONING` with no useful error. This is the single most likely place for a build to stall, and it is a manual step between phase 1 and phase 5.
+
+---
+
+## 5. Compute
+
+### Cluster
+
+| Property | Value |
+|---|---|
+| Mode | Standard, regional (3 zones) |
+| Release channel | `REGULAR` |
+| Nodes | Private; control plane endpoint public but allowlisted |
+| Dataplane | Dataplane V2 (`ADVANCED_DATAPATH`) |
+| Workload Identity | Enabled, `GKE_METADATA` on all pools |
+| Shielded nodes | Secure boot and integrity monitoring |
+| Autoscaler profile | `OPTIMIZE_UTILIZATION` |
+| Gateway API | `CHANNEL_STANDARD` |
+| Managed Prometheus | Enabled |
+
+### Node pools
+
+Both pools come from one `google_container_node_pool` resource driven by `for_each = var.node_pools`. Changing a machine type, or adding a provisioner or GPU pool, is a `tfvars` edit with no HCL change.
+
+| Pool | Machine | Nodes | Taint / label |
+|---|---|---|---|
+| `control` | `e2-standard-2` | static, 1 per zone (3 total) | `workload=control:NoSchedule` · `coder.com/pool=control` |
+| `workspaces` | `e2-standard-4` | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace` |
+
+Two constraints are enforced by variable validation, because the provider-level errors are opaque:
+
+- exactly one of `node_count` (static) or `min_count` (autoscaling) per pool
+- `max_count` required alongside `min_count`
+
+**The control pool must not autoscale.** Autoscaler scale-down of a `coderd` replica drops the long-lived websockets it holds open to every connected client and agent.
+
+**Node counts are per zone, for static and autoscaling pools alike.** On a regional cluster `node_count = 1` produces three nodes, and `min_count`/`max_count` map to the provider's `min_node_count`/`max_node_count`, which the API defines *per zone*. So `max_count = 2` on a three-zone pool is a ceiling of six nodes, not two.
+
+This is the single most surprising thing about the node pool configuration, and it matters because `max_count` is what bounds lab spend. The provider offers `total_min_node_count`/`total_max_node_count` for cluster-wide totals — mutually exclusive with the per-zone pair — which this module does not currently use.
+
+In practice the ceiling is rarely approached: `location_policy = "ANY"` makes the autoscaler favour utilisation over even spread, so it fills one zone before adding nodes elsewhere, and workspace resource requests gate scale-up long before the node ceiling does.
+
+Setting `node_locations` to a single zone collapses a pool to one zone — the lever for reducing idle cost, and the only way to make a per-zone limit equal a total. `single_zone = true` does the same without naming the zone: `local.node_pools` in `main.tf` fills `node_locations` from `data.google_compute_zones.available.names[0]`, so the pin follows `var.region` instead of going stale when it changes. An explicit `node_locations` still wins.
+
+The `workspaces` pool uses it, which is what makes its `min_count = 1` / `max_count = 3` a floor of one node and a ceiling of three rather than three and nine.
+
+### Why the workspace pool is one regional pool, not three zonal ones
+
+Workspace home PVCs are zonal, so a workspace is pinned to a zone for its lifetime. That makes zone placement matter more than it would for stateless pods, and invites the idea of a pool per zone.
+
+It is not needed. The cluster autoscaler simulates scheduling including volume node affinity, so when a stopped workspace restarts and its PVC lives in a particular zone, the pod is unschedulable anywhere else and the autoscaler adds a node in that zone specifically. Per-zone limits also mean a single regional pool already behaves as three independently capped zonal groups.
+
+Per-zone pools earn their keep when machine type availability varies by zone — GPUs especially, since a given accelerator is not offered in every zone — or when binding zonal reservations. Against that, they triple the surface for taints, labels, versions and (given the per-pool identity design in §2) service accounts. The trade-off accepted here: a workspace restarting into a scaled-to-zero zone waits an extra minute or two for node provisioning.
+
+### Scheduling
+
+`coderd` carries the control nodeSelector and toleration, with required pod anti-affinity across `topology.kubernetes.io/zone`. It runs as a **single replica**, which makes it the second single point of failure in the deployment alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
+
+That is a licensing constraint rather than a sizing one. More than one `coderd` requires the replicas to coordinate — shared agent connections and a single leader for background work — and that coordination is a Premium feature, absent from the AGPL build deployed here (`coder licenses` is not even a subcommand of this binary). Extra replicas without it are not high availability.
+
+Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is a one-word tfvars change. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — 500m/2Gi against the reference architecture's 2000m/8Gi — because the lab's `e2-standard-2` control nodes cannot host the reference figures.
+
+There is deliberately **no PodDisruptionBudget**: chart 2.37.0 exposes no value for one, and the `coder.podDisruptionBudget` key that looks like it should work is silently ignored. Adding real protection means a separate `kubernetes_pod_disruption_budget_v1` resource, which is not currently declared.
+
+Workspace pods carry the workspace nodeSelector and toleration, with *preferred* anti-affinity on hostname so workspaces spread rather than pack — a small cost premium for markedly better noisy-neighbour behaviour.
+
+---
+
+## 6. Resource sizing
+
+Requests are sized for the lab machine type, not for the reference architecture.
+
+| Workload | Request | Limit |
+|---|---|---|
+| `coderd` | 500m / 2Gi | 500m / 2Gi (guaranteed QoS) |
+| PostgreSQL | 250m / 1Gi | 250m / 1Gi |
+| Workspace | half the chosen CPU / all the chosen memory | template parameter, up to 4 CPU / 8Gi |
+
+The reference architecture specifies `2000m` / `8Gi` for `coderd`. That will not schedule on an `e2-standard-2` and leaves the pod `Pending` with no obvious cause — the most likely way a first deployment fails to start.
+
+### Workspace requests track the node, not a fixed floor
+
+Workspace **memory request equals its limit**. Memory is incompressible, so overcommitting it means the kubelet OOM-kills a workspace that is still inside its own limit. **CPU is requested at half the limit** and allowed to burst, since CPU is compressible and throttling is a far milder failure.
+
+This matters because the scheduler packs by requests. A fixed `250m` / `1Gi` request against a `4 CPU` / `8Gi` limit is a 16× gap, and it placed workspaces on nodes that could never serve them — the pod schedules cleanly and then degrades or dies later, which is much harder to diagnose than a `Pending` pod.
+
+The workspace pool is `e2-standard-4` for the same reason. After GKE node reservations and DaemonSets (Dataplane V2, fluentbit, the GMP agent, the PD CSI driver), roughly **3.5 vCPU and 12.7 GiB** remain of the nominal 4 / 16:
+
+| Workspace size | Requests | Per node | Notes |
+|---|---|---|---|
+| 2 CPU / 4 GiB (default) | 1000m / 4Gi | 3 | fits comfortably |
+| 4 CPU / 8 GiB (max) | 2000m / 8Gi | 1 | memory fits; the CPU *limit* sits ~12% above what one node can deliver, so a fully loaded workspace throttles slightly |
+
+On the original `e2-standard-2` the same 4 CPU / 8 GiB option was unservable in both dimensions — roughly 2.3× the available CPU and above total allocatable memory, so it OOM-killed rather than throttled.
+
+---
+
+## 7. Data layer
+
+PostgreSQL runs in-cluster: Bitnami chart `15.5.38`, single primary, PVC on the `coder-workspace-ssd` StorageClass, scheduled onto the control pool with a matching toleration.
+
+The image is pinned to `bitnamilegacy/postgresql:16.4.0-debian-12-r9`. Since August 2025 the primary Bitnami catalogue publishes only a rolling `latest` tag for free use, which is not reproducible. Chart `15.5.38` ships PostgreSQL 16.4.0, matching the reference architecture's PG16 baseline and the pinned tag.
+
+### The Cloud SQL seam
+
+`coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. Migrating to Cloud SQL means changing `modules/k8s/postgres.tf` and the value of that secret — `coder.tf` is untouched. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch.
+
+The in-cluster database needs no Google identity at all: it is a pod with a PVC and never calls a Google API. What Cloud SQL needs depends on how it is reached:
+
+| Connection method | Identity required |
+|---|---|
+| Private IP + password auth (what §8.1 of the reference design specifies) | None — direct over Private Service Access, password stays in the secret |
+| Private IP + IAM database auth | `cloudsql.client` + `cloudsql.instanceUser` |
+| Auth Proxy sidecar in the coderd pod | `cloudsql.client`, on whichever identity the pod runs as |
+| Auth Proxy as its own Deployment | A separate identity |
+
+`coder-db-<id>` is created ahead of the migration so the proxy never has to borrow `coderd`'s identity. A sidecar sharing the pod service account would inherit `secretmanager.secretAccessor`, which a database proxy has no need for. The account is inert until a Cloud SQL instance exists.
+
+Two decisions are deferred to that migration. Whether `modules/k8s/postgres.tf` remains the right home — a Cloud SQL instance, its PSA peering and its IAM are not Kubernetes resources, and probably belong in `modules/database` with `modules/k8s` consuming only the secret. And whether the proxy runs as a sidecar or a standalone Deployment, which is what decides how `coder-db-<id>` is bound.
+
+### Storage
+
+`coder-workspace-ssd`: `pd-balanced`, `WaitForFirstConsumer`, expansion allowed, `Delete` reclaim policy. Late binding provisions the disk in the zone the pod actually lands in.
+
+A zonal disk pins its workspace to one zone for the workspace's lifetime. This is accepted: regional PD costs more with no benefit for development data.
+
+**The database is the single-zone component of this deployment.** Its PVC pins it regardless of how the control pool spreads, so losing that zone means restoring from backup rather than failing over. That is the honest limit of in-cluster PostgreSQL, and the clearest argument for the Cloud SQL migration. Workspace home directories are likewise not durable — code is expected to live in git.
+
+---
+
+## 8. Identity and templates
+
+Authentication is Coder's built-in first-user and password flow. OIDC is deferred; `modules/prereqs` creates the Secret Manager shell for the client secret so wiring it later needs no new infrastructure.
+
+The deployment is created with no users at all. `task coder:init` bootstraps the owner account through `coder login`'s first-user mode, taking `coder_admin_email` and `coder_admin_username` from `environments/dev.tfvars` and the password from the `coder-admin-password` secret, which `task coder:admin-secrets` generates rather than accepts. The email and username are mirrored into `coder-admin-email` and `coder-admin-username` by `modules/prereqs`, so the owner identity survives without the repository; only the password's shell is left empty for the script to fill. It is idempotent by probing `GET /api/v2/users/first`, so it can be re-run against a claimed deployment without error.
+
+The workspace template in `coder-templates/kubernetes` is pushed with `task coder:template:push`, which needs that session to exist first. It exposes CPU, memory and home volume size as parameters, targets the workspace pool, runs as UID 1000 non-root, and removes the pod entirely on stop via `count = data.coder_workspace.me.start_count`.
+
+### Two templates
+
+`coder-templates/` holds two, and users choose at create time:
+
+| Template | Workspace is | Suits |
+|---|---|---|
+| `kubernetes` | a pod on the `workspaces` node pool | most work; fast start on the warm node, home volume persists |
+| `gce-compute` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — nested virtualisation, Docker, kernel work |
+
+The GCE template turns on capability the cluster cannot offer, and costs more attention for it:
+
+- **The provisioner's identity is `coderd` itself.** `coderd` runs provisioners in-process, so the
+  template's `google` provider authenticates through the Workload Identity binding in
+  `modules/k8s/main.tf`. There is no template-specific credential and no key.
+- **A custom role, not `roles/compute.instanceAdmin.v1`.** `coderWorkspaceCompute_<id>` in
+  `modules/prereqs` grants instance and disk verbs only. The predefined role is project-wide and would
+  let `coderd` stop or delete the GKE nodes the control plane runs on.
+- **Instances carry `workspace-vm-<id>`, which holds no roles.** It exists so the metadata server will
+  mint an instance identity token, letting the agent use `auth = "google-instance-identity"` instead of
+  a token in instance metadata that anyone with `compute.instances.get` could read. Attaching it needs
+  `roles/iam.serviceAccountUser` for `coderd` — attaching a service account is itself privileged.
+- **No external IP.** Google API calls go over Private Google Access; the agent's own registration
+  hairpins out through Cloud NAT and back past Cloud Armor, exactly as pod workspaces do.
+- **A stop leaves the instance in place.** `desired_status` flips to `TERMINATED` rather than the
+  resource being destroyed, because destroying it would take the boot disk. Stopped, a workspace costs
+  only its disk; running, an `e2-standard-2` is roughly $50/month. **`task nodepool:stop` does not
+  touch VM workspaces** — they are not on the node pool, so a forgotten running VM keeps billing.
+- **PyCharm only.** The VS Code modules the Kubernetes template carries are deliberately absent: a
+  narrower surface means fewer things installing themselves into the boot disk on every start.
+
+The startup script hands the agent's `init_script` over **base64-encoded**. Inlining it into
+`bash -c` requires an escaping scheme that survives both Terraform and the shell, and getting it wrong
+collapses the multi-line script onto one line — which is exactly what happened first time round, and
+presents as `BINARY_DIR: unbound variable` on the serial console rather than as a quoting error.
+
+Three IDE modules from the Coder registry attach to the agent, each carrying the same `count` so they do not outlive a stopped workspace:
+
+| Module | Reaches the pod via | Needs |
+|---|---|---|
+| `jetbrains` (`PY`) | JetBrains Toolbox on the user's machine | **PyCharm Professional licence** — Community cannot act as a remote backend — and Toolbox 2.7+ |
+| `code-server` | the browser | nothing local |
+| `vscode-desktop` | local VS Code | VS Code installed |
+
+None of them opens a port: the backend is installed into the pod over Coder's own tunnel, so `default-deny-ingress` on the workspaces namespace is untouched. The IDE backend downloads roughly 1–2 GB into `/home/coder` on first connect and persists there on the home volume.
+
+CPU and memory defaults were raised to 4 cores / 8 GB for this — JetBrains' comfortable floor for a remote backend, and the template's own maximum. A workspace running the PyCharm backend has little headroom left, which is a lab sizing consequence rather than a template one.
+
+The node pool no longer follows it all the way down. `min_count = 1` keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB `codercom/enterprise-base:ubuntu` with no layer cache. `task nodepool:stop` is now the only thing that takes the pool to zero.
+
+`coderd`'s Kubernetes service account holds namespaced Roles only — no cluster-wide permissions. These are created by the Helm chart via `serviceAccount.workspaceNamespaces` rather than by hand, so the verbs track whatever the chart version actually needs instead of a copy that silently drifts.
+
+---
+
+## 9. Security posture
+
+| Control | Implementation |
+|---|---|
+| Pod Security Admission | `restricted` on `coder`, `baseline` on `coder-workspaces` |
+| Workspace ingress | NetworkPolicy default-deny; workspaces need no inbound ports |
+| Metadata server | Excluded from workspace egress, preventing node service account token theft |
+| RFC1918 egress | Excluded from workspace egress; cluster DNS and the `coder` namespace are allowed explicitly |
+| Node identity | Dedicated service account, not the default Compute Engine one |
+| Workload Identity | Enabled cluster-wide; no service account keys |
+| Shielded nodes | Secure boot, integrity monitoring |
+| Perimeter | Cloud Armor: allowlisted sources permitted, everything else denied 403. No rate limit — per-IP keying cannot distinguish callers behind Cloud NAT |
+| Image provenance | Artifact Registry provisioned for mirroring control plane and workspace images |
+
+Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sink to BigQuery, and Coder's `CODER_EXTERNAL_TOKEN_ENCRYPTION_KEYS`. These are listed in the reference architecture and are appropriate for production, not for this lab.
+
+---
+
+## 10. Phased apply
+
+The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot evaluate before the cluster exists. Two mechanisms resolve this:
+
+1. `-target=module.<name>` restricts the graph. Because each module consumes the previous one's outputs, targeting `module.gke` implicitly includes `prereqs` and `network`.
+2. `-var create_k8s=false` short-circuits every `count` in `modules/k8s` for the pre-cluster phases.
+
+| Phase | Target |
+|---|---|
+| 1 | `module.prereqs` |
+| 2 | `module.network` |
+| 3 | `module.gke` |
+| 4-5 | `module.k8s` |
+| — | full graph, untargeted |
+
+Each phase's plan is cumulative, because every module consumes the previous one's outputs, and the full graph adds nothing beyond `module.k8s` — every resource lives in a module. DNS in particular resolves from phase 1 onward, because the address and its records are created in `modules/prereqs` (see [§4](#dns)).
+
+Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until the full graph has been applied.
+
+`terraform apply -target` prints a *"resource targeting is for exceptional circumstances"* warning on every run. That is expected here. `task apply` runs the untargeted graph; a clean no-op there confirms the phased sequence produced the same state the full graph would.
+
+Two data sources in `modules/prereqs` (`google_project`, `google_compute_zones`) read through APIs that the same module enables, so they carry an explicit `depends_on` that defers the read to apply time. Without it, the first plan against a fresh project fails with `SERVICE_DISABLED`.
+
+### Provider versions
+
+All providers are pinned to current major versions and verified against the Terraform registry.
+
+| Provider | Constraint | Locked |
+|---|---|---|
+| `hashicorp/google` | `~> 8.0` | 8.1.0 |
+| `hashicorp/google-beta` | `~> 8.0` | 8.1.0 |
+| `hashicorp/kubernetes` | `~> 3.0` | 3.2.1 |
+| `hashicorp/helm` | `~> 3.0` | 3.3.0 |
+| `hashicorp/http` | `~> 3.4` | 3.6.1 |
+| `hashicorp/random` | `~> 3.6` | 3.9.0 |
+| `coder/coder` | `~> 2.0` | workspace template only |
+
+Three breaking changes across the google 6 to 8 and kubernetes 2 to 3 jumps affect this configuration. All are already accommodated:
+
+| Change | Version | Status |
+|---|---|---|
+| `google_project_service.disable_on_destroy` lost its `true` default | google 7.0.0 | Set explicitly to `false` in `modules/prereqs`, which is also the safer behaviour: destroying the lab must not disable APIs the wider project relies on |
+| `google_compute_subnetwork.enable_flow_logs` removed in favour of `log_config` | google 7.0.0 | `modules/network` uses `log_config` |
+| Unversioned Kubernetes resource names deprecated | kubernetes 3.0.0 | Every Kubernetes resource uses the `_v1` suffix, in both `modules/k8s` and the workspace template |
+
+Two further changes are benign here. `google_container_cluster.logging_config.enable_components` and `monitoring_config.enable_components` became sets in google 8.0.0 — only list-index references break, and nothing references them. `google_compute_global_forwarding_rule.load_balancing_scheme` changed its default to `EXTERNAL_MANAGED`, which is irrelevant because the GKE Gateway controller creates the forwarding rule, not Terraform.
+
+### API bootstrap
+
+`google_project_service` cannot enable the APIs that `google_project_service` itself depends on. `task init` closes that gap by enabling three APIs directly with `gcloud`:
+
+| API | Why it must precede Terraform |
+|---|---|
+| `serviceusage.googleapis.com` | The API that enables other APIs |
+| `cloudresourcemanager.googleapis.com` | Required to read and modify project configuration |
+| `compute.googleapis.com` | Enablement propagates slowly; the most common first-run failure |
+
+Every other API in [§2](#2-project-and-identity) is declared in `modules/prereqs.var.services` and enabled by Terraform. The Taskfile deliberately does not duplicate that list, so the two cannot drift. All are set `disable_on_destroy = false`, so tearing down the lab does not disable services other work in the project may depend on.
+
+---
+
+## 11. Divergences from the reference architecture
+
+| Reference architecture | This build | Reason |
+|---|---|---|
+| Cloud SQL, regional HA, private IP | In-cluster PostgreSQL via Helm | Lab scope; isolated behind the `database_mode` seam |
+| `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
+| 3 node pools incl. provisioner, optional GPU | 2 pools | External provisioners need a Premium licence |
+| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 0 to 2 per zone | Lab scope; `node_pools` is a map, so production sizing is a tfvars change |
+| `coderd` 3 x (2 vCPU, 8 GB) | 2 x (500m, 2Gi) | Fits the lab machine type |
+| GKE Ingress + `BackendConfig` | Gateway API + `GCPBackendPolicy` | Modern path; carries the same timeout and Cloud Armor settings |
+| Pre-existing DNS zone | Zone created by this stack | Self-contained; adds the NS delegation gate |
+| OIDC SSO from day one | Built-in password auth | Deferred; Secret Manager shell already provisioned |
+| External Secrets Operator | Terraform-managed Kubernetes secrets | Fewer moving parts at this scale |
+
+Retained from the reference architecture without change: regional Standard cluster with private nodes, Dataplane V2, Workload Identity with no keys, static control pool, wildcard certificate via Certificate Manager, `timeoutSec: 86400`, trusted proxy headers, Pod Security Admission split, workspace scale-to-zero, and the position that IAP must not front Coder.
+
+---
+
+## 12. Cost
+
+Approximately **$250/month** at idle:
+
+| Item | Estimate |
+|---|---|
+| Control pool, 3 x `e2-standard-2` | ~$150 |
+| Regional GKE control plane fee | ~$75 |
+| NAT addresses, load balancer | ~$25 |
+| Workspace pool | $0 at zero; ~$100/node/month when running |
+
+Collapsing the control pool to a single zone via `node_locations` takes this to roughly $100/month at the cost of the HA posture in [§5](#5-compute). Destroying between sessions is the real control.
+
+### Out-of-hours shutdown
+
+```bash
+task nodepool:stop                    # every pool -> 0, Coder offline
+task nodepool:start                   # restore declared sizes
+task nodepool:resize -- 2 workspaces  # one pool, any count
+```
+
+`nodepool:stop` resizes every pool in the cluster, discovered from the API rather than from a hard-coded list, so a pool added to `node_pools` is covered without touching the script. The workspace pool is usually already at zero — the autoscaler drains it once no workspace is running — but resizing it explicitly also evicts anything still up, which is the point of an evening shutdown.
+
+It uses `gcloud` rather than Terraform, deliberately. Terraform's declared `node_count` is left untouched, so `terraform plan` reports drift while the lab is down — and `nodepool:start` simply runs `task gke`, restoring the pools by reconciling exactly that drift. Shutting down never edits the source of truth for what "up" means.
+
+Manually resizing an autoscaling pool is permitted here; the autoscaler simply takes over again once pods are pending.
+
+Counts are per zone, as everywhere else here, so a count of 1 restores three nodes.
+
+Persistent volumes and the database survive a stop; running workspaces do not. Overnight and at weekends this saves roughly two thirds of the ~$150 node line, but the ~$75 control plane fee continues while the cluster exists, as do disks and reserved addresses.
+
+Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning takes 15–30 minutes each morning before Coder is reachable again.
+
+Pinning the workspace pool to one zone makes its limits literal: `min_count = 1` / `max_count = 3` is one node to three, roughly $100/month idle rising to $300 saturated. Were the pool still spread across three zones those same numbers would mean three nodes to nine — the trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
+
+The warm node is a deliberate purchase: it costs ~$100/month to remove a ~2 minute wait from the first workspace start after an idle period. `task nodepool:stop` reclaims it out of hours.

@@ -1,0 +1,120 @@
+# Coder on GKE
+
+Terraform for a [Coder](https://coder.com) control plane on GKE Standard, with developer workspaces running as pods on a separate autoscaling node pool.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture — what this Terraform creates, and why.
+
+This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-2` control nodes and `e2-standard-4` workspace nodes, two node pools, in-cluster PostgreSQL rather than Cloud SQL. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `modules/prereqs` | Project APIs, public DNS zone, Artifact Registry, service accounts, Secret Manager |
+| `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
+| `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
+| `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
+| `charts/coder_prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
+| `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
+| `coder-templates/gce-compute` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
+| `environments/dev.tfvars` | Lab sizing and project configuration |
+
+## Usage
+
+```bash
+task                # list all tasks
+task init           # preflight, bootstrap APIs, hooks, terraform init
+task prereqs        # phase 1
+task nameservers    # delegate these at the registrar before continuing
+task network        # phase 2
+task gke            # phase 3
+task credentials
+task k8s            # phases 4-5
+task apply          # full graph, untargeted
+```
+
+`task all` runs the sequence. `task destroy` tears down innermost-first.
+
+That leaves the infrastructure up but the deployment unusable: Coder starts with no users at all, and `coder templates push` needs a session. Three more tasks finish the job:
+
+```bash
+task coder:admin-secrets   # generate the owner password into Secret Manager
+task coder:init            # create the owner account with it
+task coder:template:push   # register the workspace template
+```
+
+`task coder:template:push:all` pushes both templates. Create and remove workspaces with
+`task coder:create -- <name> --template <kubernetes|gce-compute>` and `task coder:delete -- <name>`.
+Rich parameters have to be passed explicitly when there is no TTY, e.g.
+`--parameter machine_type=e2-standard-2 --parameter disk_size=50` — `--yes` skips the confirmation
+prompt but not the parameter prompts.
+
+Both are re-runnable. `coder:init` probes `GET /api/v2/users/first` to tell an unclaimed deployment from a claimed one, and `coder:admin-secrets` refuses to add a second password version behind an account already using the first. `task coder:admin-password` copies the password to the clipboard rather than printing it.
+
+Every Terraform task passes through anything after `--`, so no Taskfile change is needed for ad-hoc flags:
+
+```bash
+task prereqs -- -auto-approve
+task apply   -- -auto-approve -refresh=false
+task gke     -- -replace='module.gke.google_container_node_pool.default["control"]'
+task all     -- -auto-approve      # reaches every phase
+```
+
+`task init` is idempotent. It checks the required CLIs and credentials, enables the three bootstrap APIs Terraform cannot enable for itself, installs the pre-commit hooks, and runs `terraform init`. Every other API is owned by `modules/prereqs`.
+
+`task test:ci` is the full verification gate and is what CI should call.
+
+`task nodepool:stop` scales all node pools to zero out of hours and `task nodepool:start` restores them. See [§12](docs/ARCHITECTURE.md#12-cost).
+
+> **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them rather than removing them. State deletion lives behind `task clean:state`, which prompts and refuses while the state still manages resources. `task destroy` is what you actually want.
+
+### DNS delegation is a manual, blocking step
+
+`modules/prereqs` creates the public zone, but a new zone is authoritative for nothing until its nameservers are registered at the domain's registrar. Certificate Manager cannot validate its DNS authorization until that delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error.
+
+```bash
+task nameservers        # the NS records to register
+task delegation-check   # compares expected against what actually resolves
+```
+
+Do this after `task prereqs` and before `task k8s`.
+
+### Edition drives the coderd replica count
+
+`coder_edition` in `environments/dev.tfvars` is `community` or `premium`, validated to reject anything else, and the replica count follows from it — **one for community, three for premium**, the latter being Coder's validated-architecture floor.
+
+Extra `coderd` replicas only buy availability if they can coordinate, and that coordination is a licensed feature. On the AGPL build the extra replicas are cost and a scheduling constraint without the high availability they imply. Licensing the deployment is therefore a one-word change:
+
+```hcl
+coder_edition = "premium"
+```
+
+`coder_replicas` overrides the pairing and is null by default. Note that at one replica `coderd` is a single point of failure alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
+
+### Phased applies use `-target`
+
+Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists. `-var create_k8s=false` short-circuits every in-cluster resource for the pre-cluster phases.
+
+Terraform prints a *"resource targeting is for exceptional circumstances"* warning on each of these. That is expected, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
+
+Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run.
+
+## Requirements
+
+Terraform >= 1.9, `gcloud` with application-default credentials, `kubectl`, `helm`, [Task](https://taskfile.dev), `pre-commit`, `gitleaks` and `shellcheck` for the quality gates. `task deps` checks all of these.
+
+The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap and template pushes. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
+
+### Provider versions
+
+| Provider | Constraint | Locked |
+|---|---|---|
+| `hashicorp/google` | `~> 8.0` | 8.1.0 |
+| `hashicorp/google-beta` | `~> 8.0` | 8.1.0 |
+| `hashicorp/kubernetes` | `~> 3.0` | 3.2.1 |
+| `hashicorp/helm` | `~> 3.0` | 3.3.0 |
+| `hashicorp/http` | `~> 3.4` | 3.6.1 |
+| `hashicorp/random` | `~> 3.6` | 3.9.0 |
+| `coder/coder` | `~> 2.0` | workspace template only |
+
+All are current major versions. The breaking changes these constraints imply, and how the code accommodates them, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).
