@@ -217,6 +217,7 @@ tasks:
     cmds:
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.gke {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} {{.CLI_ARGS}}
 
   ###
