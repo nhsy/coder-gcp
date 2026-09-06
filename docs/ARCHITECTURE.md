@@ -326,7 +326,9 @@ One IDE module from the Coder registry attaches to the agent, carrying the same 
 
 It does not open a port: the backend is installed into the pod over Coder's own tunnel, so `default-deny-ingress` on the workspaces namespace is untouched. The IDE backend downloads roughly 1–2 GB into `/home/coder` on first connect and persists there on the home volume.
 
-CPU and memory defaults were raised to 4 cores / 8 GB for this — JetBrains' comfortable floor for a remote backend, and the template's own maximum. A workspace running the PyCharm backend has little headroom left, which is a lab sizing consequence rather than a template one.
+Defaults are 2 cores / 4 GB, with 4 cores / 8 GB — JetBrains' comfortable floor for a remote backend, and the template's own maximum — available as options.
+
+The defaults are chosen for density, not for comfort, because CPU request is what caps it. A workspace requests half its chosen CPU and all of its memory, so a 4-core / 8 GB workspace asks for 2000m and 8Gi; two of those need 4000m against the ~3431m an `e2-standard-4` has left after GKE's DaemonSets, so one workspace filled a node and `max_count = 3` on a single-zone pool capped the whole deployment at **three concurrent workspaces**. At 2 cores / 4 GB two fit per node, which is six. Anyone running the PyCharm backend should raise both and accept a node to themselves.
 
 The node pool no longer follows it all the way down. `min_count = 1` keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB workspace image with no layer cache. That pull is now regional rather than transatlantic; see below. `task nodepool:stop` is now the only thing that takes the pool to zero.
 

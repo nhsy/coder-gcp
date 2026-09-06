@@ -95,10 +95,17 @@ data "coder_parameter" "cpu" {
   display_name = "CPU"
   description  = "Cores"
 
-  # 4, not 2: the PyCharm backend runs inside this pod and JetBrains put 4
-  # cores / 8 GB at the comfortable floor for remote development. Requests are
-  # half the chosen CPU below, so this asks the scheduler for 2.
-  default = "4"
+  # 2, not 4. Requests are half the chosen CPU below, so this asks the scheduler
+  # for 1000m and the pod may still burst to 2 -- CPU is compressible, so the
+  # limit throttles rather than kills.
+  #
+  # CPU, not memory, is what caps workspace density here. Two 4-core pods would
+  # request 4000m against the ~3431m an e2-standard-4 has left after GKE's
+  # DaemonSets, so a node took exactly one workspace and the pool's max_count = 3
+  # capped the whole deployment at three. At 2 cores and 4 GB two fit per node,
+  # which is six. Users who want JetBrains' comfortable floor for a remote
+  # backend can still pick 4 cores and 8 GB; it just costs a node to itself.
+  default = "2"
   mutable = true
 
   option {
@@ -117,9 +124,13 @@ data "coder_parameter" "memory" {
   display_name = "Memory"
   description  = "GB of RAM"
 
-  # The IDE backend is the memory-hungry part; 4 GB leaves very little for the
-  # code being worked on. Memory request equals the limit, so this reserves 8.
-  default = "8"
+  # 4, not 8. Memory request equals the limit, so this reserves exactly what it
+  # says. At 8 a single pod took 8.88 GiB of a workspace node's 12.96 GiB of
+  # allocatable memory, so one pod filled a node and the pool's max_count = 3
+  # meant three concurrent workspaces for the whole deployment. At 4 two fit per
+  # node on memory. The PyCharm backend is the hungry part, so anyone doing
+  # heavy remote development should raise it -- that is why 8 stays an option.
+  default = "4"
   mutable = true
 
   option {
