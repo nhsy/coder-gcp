@@ -410,11 +410,18 @@ tasks:
       - task: coder:template:push
       - task: coder:template:push:gce
 
+  # --use-parameter-defaults is what makes this non-interactive, not --yes.
+  # --yes only bypasses the final confirmation; every coder_parameter without an
+  # explicit value still prompts, and an `option` block prompts with an
+  # arrow-key select that hangs a script rather than failing it. It is
+  # unconditional because it only fills parameters left unset, so an explicit
+  # --parameter still wins and the rest stop prompting.
   coder:create:
     desc: "Create a workspace. Usage: task coder:create -- <name> [--template gce]"
     cmd: >-
       coder create {{.CLI_ARGS}}
       {{if not (contains "--template" .CLI_ARGS)}}--template {{.TEMPLATE_NAME}}{{end}}
+      --use-parameter-defaults
       --yes
 
   coder:delete:

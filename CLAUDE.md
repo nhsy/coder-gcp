@@ -200,6 +200,12 @@ because `IfNotPresent` turns a rolling tag into per-node caching: two workspaces
 version would run whatever image their node happened to have. The registry sets
 `immutable_tags = true` so that re-mirroring onto a live tag fails rather than causing that quietly.
 
+**`task coder:create` needs `--use-parameter-defaults`, not `--yes`.** `--yes` bypasses only the final
+confirmation; a `coder_parameter` left unset still prompts, and one with `option` blocks prompts with
+an arrow-key select that hangs a script rather than failing it. The flag is unconditional in the task
+because it fills only what is unset, so an explicit `--parameter` still wins. This is not a client
+version issue — it behaves identically on a CLI matching the server build.
+
 **Do not set `dir` on `coder_agent`.** The provider deprecated it, and it defaults to `$HOME`, which is
 already `/home/coder`. Setting it only produces warnings on every template push.
 
