@@ -1,0 +1,32 @@
+# Local .terraform directories
+**/.terraform/*
+
+# NOTE: the root .terraform.lock.hcl is intentionally NOT ignored. It pins the
+# resolved provider versions (google 8.1.0, kubernetes 3.2.1) so every machine
+# and CI run gets the same ones rather than drifting within the ~> constraints.
+#
+# Child module lock files are a different matter: the terraform_validate
+# pre-commit hook runs `terraform init` inside each module, leaving lock files
+# that pin nothing meaningful. Those are artefacts.
+modules/*/.terraform.lock.hcl
+
+# Working notes and development plans, not project documentation.
+# The as-built design lives in docs/ARCHITECTURE.md.
+.plans/
+
+# Local dev files
+.config
+.idea
+.kube
+.ssh
+.tmp
+
+# Terraform state
+**/terraform.tfstate.d/*
+*.tfstate
+*.tfstate.*
+
+# Terraform plan
+*.plan
+
+# NOTE: .tfvars are intentionally NOT ignored -- environments/*.tfvars are committed.
