@@ -1,0 +1,61 @@
+module "network" {
+  source = "./modules/network"
+
+  project                = var.project
+  region                 = var.region
+  network_name           = local.network_name
+  unique_id              = module.prereqs.unique_id
+  nat_ip_count           = var.nat_ip_count
+  master_ipv4_cidr_block = var.master_ipv4_cidr_block
+  router_name            = "cr-nat-router-${module.prereqs.unique_id}"
+  router_nat_name        = "rn-nat-gateway-${module.prereqs.unique_id}"
+
+  subnets = {
+    gke = {
+      subnet_name               = local.gke_subnet_name
+      subnet_cidr               = var.subnet_cidr
+      subnet_region             = var.region
+      subnet_private_access     = "true"
+      subnet_flow_logs          = "true"
+      subnet_flow_logs_interval = "INTERVAL_10_MIN"
+      subnet_flow_logs_sampling = 0.5
+      subnet_flow_logs_metadata = "INCLUDE_ALL_METADATA"
+      secondary_ranges = {
+        "coder-pods"     = var.pods_cidr
+        "coder-services" = var.services_cidr
+      }
+    }
+    # GCE workspaces from the gce-compute template. Separate from the GKE
+    # subnet so VM addresses do not eat into the node range and so workspace
+    # traffic can be firewalled on its own.
+    #
+    # Private Google Access is load-bearing, not inherited style. These VMs have
+    # no external IP, so without it every *.googleapis.com call would leave
+    # through Cloud NAT and return over the public internet, burning NAT port
+    # allocations that the GKE nodes and every workspace pod also draw on. It
+    # does not cover the Coder agent's own registration: coder.example.com resolves
+    # to the load balancer's public address, so that still hairpins out through
+    # NAT and back past Cloud Armor, which is why the NAT addresses have to stay
+    # on the allowlist.
+    workspace = {
+      subnet_name               = local.workspace_subnet_name
+      subnet_cidr               = var.workspace_subnet_cidr
+      subnet_region             = var.region
+      subnet_private_access     = "true"
+      subnet_flow_logs          = "true"
+      subnet_flow_logs_interval = "INTERVAL_10_MIN"
+      subnet_flow_logs_sampling = 0.5
+      subnet_flow_logs_metadata = "INCLUDE_ALL_METADATA"
+    }
+
+    proxy = {
+      subnet_name   = local.proxy_subnet_name
+      subnet_cidr   = var.proxy_subnet_cidr
+      subnet_region = var.region
+      purpose       = "GLOBAL_MANAGED_PROXY"
+      role          = "ACTIVE"
+    }
+  }
+
+  depends_on = [module.prereqs]
+}

@@ -1,0 +1,188 @@
+variable "project" {
+  description = "Project ID to deploy into"
+  type        = string
+}
+
+variable "region" {
+  description = "The region to deploy to"
+  type        = string
+  default     = "europe-west1"
+}
+
+variable "dns_domain" {
+  description = "Public DNS zone created by this stack, and the FQDN Coder is served on. Workspace apps are served from the wildcard beneath it"
+  type        = string
+}
+
+# Read two ways, deliberately. task coder:init pulls them out of the tfvars
+# file with awk, the same way PROJECT and DOMAIN are read, so the bootstrap
+# works after a targeted apply when outputs do not exist yet. modules/prereqs
+# also writes them into Secret Manager, which is what makes the owner identity
+# recoverable without the repository.
+variable "coder_admin_email" {
+  description = "Email address of the initial Coder owner account, created by task coder:init"
+  type        = string
+  default     = ""
+}
+
+variable "coder_admin_username" {
+  description = "Username of the initial Coder owner account. Lowercase alphanumerics and hyphens only"
+  type        = string
+  default     = "admin"
+}
+
+variable "gke_cluster_name" {
+  description = "Base name of the GKE cluster; a unique suffix is appended"
+  type        = string
+  default     = "coder"
+}
+
+variable "subnet_cidr" {
+  description = "Primary CIDR range for the GKE node subnet"
+  type        = string
+  default     = "10.64.0.0/22"
+}
+
+variable "pods_cidr" {
+  description = "Secondary CIDR range for GKE pods. Sized for workspace density"
+  type        = string
+  default     = "10.80.0.0/17"
+}
+
+variable "workspace_subnet_cidr" {
+  description = "Primary CIDR range for the GCE workspace subnet. Sized for VM workspaces, which take one address each"
+  type        = string
+  default     = "10.68.0.0/22"
+}
+
+variable "services_cidr" {
+  description = "Secondary CIDR range for GKE services"
+  type        = string
+  default     = "10.65.0.0/22"
+}
+
+variable "proxy_subnet_cidr" {
+  description = "CIDR range for the proxy-only subnet used by the external Application Load Balancer"
+  type        = string
+  default     = "10.66.0.0/23"
+}
+
+variable "master_ipv4_cidr_block" {
+  description = "CIDR range for the private GKE control plane endpoint"
+  type        = string
+  default     = "172.16.0.32/28"
+}
+
+variable "nat_ip_count" {
+  description = "Number of static external IPs reserved for Cloud NAT. Raise if NAT port exhaustion appears in logs"
+  type        = number
+  default     = 2
+}
+
+variable "authorized_networks" {
+  description = "Additional CIDRs permitted to reach the GKE control plane, on top of the operator IP and the Cloud NAT addresses"
+  type        = list(string)
+  default     = []
+}
+
+variable "coder_client_cidrs" {
+  description = "Additional CIDRs permitted through Cloud Armor to reach Coder, on top of the operator IP and the Cloud NAT addresses"
+  type        = list(string)
+  default     = []
+}
+
+variable "management_ip_override" {
+  description = "Pin the operator CIDR instead of looking it up over HTTP. Avoids plan churn when moving between networks"
+  type        = string
+  default     = null
+}
+
+variable "node_pools" {
+  description = "GKE node pools. node_count is per zone; set node_count for a static pool or min_count/max_count for an autoscaling one, never both"
+  type = map(object({
+    machine_type   = string
+    node_count     = optional(number)
+    min_count      = optional(number)
+    max_count      = optional(number)
+    disk_size_gb   = optional(number, 50)
+    disk_type      = optional(string, "pd-balanced")
+    node_locations = optional(list(string))
+
+    # Pin the pool to one zone, chosen from data.google_compute_zones rather
+    # than named here. Set node_locations directly to choose the zone yourself.
+    single_zone = optional(bool, false)
+    max_pods    = optional(number, 32)
+    spot        = optional(bool, false)
+    labels      = optional(map(string), {})
+    taints = optional(list(object({
+      key    = string
+      value  = string
+      effect = string
+    })), [])
+  }))
+}
+
+variable "create_k8s" {
+  description = "Gate every in-cluster resource. Set false to apply the GCP layers before the cluster exists"
+  type        = bool
+  default     = true
+}
+
+variable "coder_chart_version" {
+  description = "Version of the Coder Helm chart"
+  type        = string
+  default     = "2.37.0"
+}
+
+variable "coder_edition" {
+  description = "Coder edition this deployment is licensed for. Drives the coderd replica count, because running more than one replica usefully depends on licensed coordination"
+  type        = string
+  default     = "community"
+
+  validation {
+    condition     = contains(["community", "premium"], var.coder_edition)
+    error_message = "coder_edition must be \"community\" or \"premium\"."
+  }
+}
+
+variable "coder_replicas" {
+  description = "Override for the coderd replica count. Leave null to derive it from coder_edition, which is the intended path"
+  type        = number
+  default     = null
+}
+
+variable "coder_resources" {
+  description = "CPU and memory for coderd. Request equals limit for guaranteed QoS; sized for the lab machine type, not the reference architecture"
+  type = object({
+    cpu    = string
+    memory = string
+  })
+  default = {
+    cpu    = "500m"
+    memory = "2Gi"
+  }
+}
+
+variable "postgres_chart_version" {
+  description = "Version of the Bitnami PostgreSQL Helm chart. 15.5.38 ships PostgreSQL 16.4.0, matching the architecture's PG16 baseline and the pinned legacy image tag"
+  type        = string
+  default     = "15.5.38"
+}
+
+variable "postgres_storage_size" {
+  description = "Size of the PostgreSQL persistent volume"
+  type        = string
+  default     = "20Gi"
+}
+
+variable "cloud_armour_enabled" {
+  description = "Front the load balancer with a Cloud Armor policy"
+  type        = bool
+  default     = true
+}
+
+variable "deletion_protection" {
+  description = "Block accidental deletion of the GKE cluster"
+  type        = bool
+  default     = false
+}

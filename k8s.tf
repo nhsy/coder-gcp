@@ -1,0 +1,27 @@
+module "k8s" {
+  source = "./modules/k8s"
+
+  create    = var.create_k8s
+  project   = var.project
+  unique_id = module.prereqs.unique_id
+
+  coder_fqdn          = local.coder_fqdn
+  coder_wildcard_fqdn = local.coder_wildcard_fqdn
+  coder_url           = local.coder_url
+
+  dns_zone_name      = module.prereqs.dns_zone_name
+  lb_ip_address_name = module.prereqs.lb_ip_address_name
+
+  coder_chart_version    = var.coder_chart_version
+  coder_replicas         = local.coder_replicas
+  coder_resources        = var.coder_resources
+  coderd_service_account = module.prereqs.coderd_service_account_email
+
+  postgres_chart_version = var.postgres_chart_version
+  postgres_storage_size  = var.postgres_storage_size
+
+  cloud_armour_enabled         = var.cloud_armour_enabled
+  cloud_armour_whitelist_cidrs = local.coder_allowed_cidrs
+
+  depends_on = [module.gke]
+}
