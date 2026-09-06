@@ -6,6 +6,16 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture
 
 This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-2` control nodes and `e2-standard-4` workspace nodes, two node pools, in-cluster PostgreSQL rather than Cloud SQL. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
+![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](docs/architecture.png)
+
+The diagram is generated from [`docs/architecture.dot`](docs/architecture.dot) — edit that and re-render rather than editing the PNG. Run it **from the repository root**, since the icon paths are relative to the working directory:
+
+```bash
+dot -Tpng -Gdpi=144 docs/architecture.dot -o docs/architecture.png
+```
+
+Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, vendored so the render needs nothing but Graphviz.
+
 ## Layout
 
 | Path | Purpose |
@@ -102,6 +112,8 @@ Targeted applies also write only the outputs reachable from the targeted module,
 ## Requirements
 
 Terraform >= 1.9, `gcloud` with application-default credentials, `kubectl`, `helm`, [Task](https://taskfile.dev), `pre-commit`, `gitleaks` and `shellcheck` for the quality gates. `task deps` checks all of these.
+
+[Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 
 The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap and template pushes. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
 

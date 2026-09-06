@@ -8,43 +8,11 @@ This documents what the Terraform actually creates. It derives from a target-sta
 
 ## 1. Overview
 
-A single Google Cloud project hosts a regional GKE Standard cluster. The Coder control plane (`coderd`) runs as a Deployment on a static node pool; developer workspaces run as pods on a separate pool that autoscales from zero. PostgreSQL runs in-cluster as a Helm release. Traffic enters through a global external Application Load Balancer configured via Gateway API, protected by Cloud Armor and terminated with a Certificate Manager wildcard certificate.
+A single Google Cloud project hosts a regional GKE Standard cluster. The Coder control plane (`coderd`) runs as a Deployment on a static node pool; developer workspaces run as pods on a separate autoscaling pool that keeps one warm node. PostgreSQL runs in-cluster as a Helm release. Traffic enters through a global external Application Load Balancer configured via Gateway API, protected by Cloud Armor and terminated with a Certificate Manager wildcard certificate.
 
-```
-  Developer                Google Cloud -- project: my-project-id
-  (browser, CLI,
-   VS Code)      Cloud DNS (public zone)    Certificate Manager
-      |               |                          |
-      |               v                          v
-      +----->  Global External ALB  <----  Cloud Armor
-                      |  (TLS, websockets, HTTP/2)
-                      v
-       +------------- GKE Standard, regional, private nodes -------------+
-       |  ns: coder                          [PSA: restricted]           |
-       |    Gateway  ->  HTTPRoute  ->  Service "coder"                  |
-       |                                    |                           |
-       |    +-----------------+     +----------------+                  |
-       |    |  coderd  x2     |<--->|  postgresql    |                   |
-       |    |  (in-process    |     |  (Helm, PVC)   |                   |
-       |    |   provisioners) |     +----------------+                   |
-       |    +-----------------+                                          |
-       |    node pool: control (e2-standard-2, static, 1 per zone)       |
-       |                                                                 |
-       |  ns: coder-workspaces               [PSA: baseline]             |
-       |    +---------+  +---------+                                     |
-       |    | ws pod  |  | ws pod  |   NetworkPolicy: default-deny        |
-       |    | +agent  |  | +agent  |   ingress, metadata server blocked   |
-       |    | +PVC    |  | +PVC    |                                      |
-       |    +---------+  +---------+                                     |
-       |    node pool: workspaces (e2-standard-4, autoscale 0 -> 2/zone) |
-       +------------------------------------------------------------------+
-                      |                          |
-                      v                          v
-              Cloud NAT (static IPs)     Artifact Registry
-                      |                  Secret Manager
-                      v
-              git forges, package registries
-```
+![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](architecture.png)
+
+Generated from [`architecture.dot`](architecture.dot) — see the [README](../README.md#coder-on-gke) for the render command.
 
 ### Component responsibilities
 
@@ -446,8 +414,8 @@ Every other API in [§2](#2-project-and-identity) is declared in `modules/prereq
 | Cloud SQL, regional HA, private IP | In-cluster PostgreSQL via Helm | Lab scope; isolated behind the `database_mode` seam |
 | `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
 | 3 node pools incl. provisioner, optional GPU | 2 pools | External provisioners need a Premium licence |
-| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 0 to 2 per zone | Lab scope; `node_pools` is a map, so production sizing is a tfvars change |
-| `coderd` 3 x (2 vCPU, 8 GB) | 2 x (500m, 2Gi) | Fits the lab machine type |
+| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a tfvars change |
+| `coderd` 3 x (2 vCPU, 8 GB) | 1 x (500m, 2Gi) | Fits the lab machine type |
 | GKE Ingress + `BackendConfig` | Gateway API + `GCPBackendPolicy` | Modern path; carries the same timeout and Cloud Armor settings |
 | Pre-existing DNS zone | Zone created by this stack | Self-contained; adds the NS delegation gate |
 | OIDC SSO from day one | Built-in password auth | Deferred; Secret Manager shell already provisioned |
