@@ -1,0 +1,235 @@
+resource "random_string" "suffix" {
+  length  = 5
+  lower   = true
+  numeric = false
+  special = false
+  upper   = false
+}
+
+###
+# Enable the APIs the rest of the stack depends on. Left enabled on destroy so
+# tearing down the lab does not disable services other work may rely on.
+###
+resource "google_project_service" "default" {
+  for_each = toset(var.services)
+
+  project = var.project
+  service = each.value
+
+  disable_on_destroy = false
+}
+
+###
+# Docker repository for mirrored control plane and workspace images.
+###
+resource "google_artifact_registry_repository" "default" {
+  project       = var.project
+  location      = var.region
+  repository_id = "coder-${random_string.suffix.result}"
+  description   = "Coder control plane and workspace images"
+  format        = "DOCKER"
+
+  depends_on = [google_project_service.default]
+}
+
+###
+# One node identity per pool, rather than one shared across the cluster.
+#
+# Control nodes run coderd and the database; workspace nodes run untrusted
+# developer code. The roles are identical today -- they are the standard set a
+# GKE node needs to function -- so the immediate gain is audit attribution and
+# the ability to diverge later without replacing a node pool, which changing a
+# pool's service account would otherwise force.
+#
+# Deliberately not the default Compute Engine service account, which is
+# over-privileged.
+###
+resource "google_service_account" "nodes" {
+  for_each = toset(var.node_pool_names)
+
+  project      = var.project
+  account_id   = "coder-node-${each.key}-${random_string.suffix.result}"
+  display_name = "Coder GKE Node Service Account (${each.key})"
+  description  = "Identity for the ${each.key} node pool"
+
+  depends_on = [google_project_service.default]
+}
+
+resource "google_project_iam_member" "nodes" {
+  for_each = {
+    for pair in setproduct(var.node_pool_names, var.node_roles) :
+    "${pair[0]}/${pair[1]}" => { pool = pair[0], role = pair[1] }
+  }
+
+  project = var.project
+  role    = each.value.role
+  member  = "serviceAccount:${google_service_account.nodes[each.value.pool].email}"
+}
+
+###
+# Database identity for the Cloud SQL Auth Proxy.
+#
+# Created ahead of the migration so the proxy never has to borrow coderd's
+# identity: a sidecar sharing the pod service account would inherit
+# secretmanager.secretAccessor, which it has no need for. Inert until a Cloud
+# SQL instance exists.
+###
+resource "google_service_account" "database" {
+  project      = var.project
+  account_id   = "coder-db-${random_string.suffix.result}"
+  display_name = "Coder Database Service Account"
+  description  = "Identity for the Cloud SQL Auth Proxy"
+
+  depends_on = [google_project_service.default]
+}
+
+resource "google_project_iam_member" "database" {
+  for_each = toset(var.database_roles)
+
+  project = var.project
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.database.email}"
+}
+
+###
+# Control plane identity, bound to the coder Kubernetes service account by
+# modules/k8s via Workload Identity. No service account keys anywhere.
+###
+resource "google_service_account" "coderd" {
+  project      = var.project
+  account_id   = "coderd-${random_string.suffix.result}"
+  display_name = "Coder Control Plane Service Account"
+  description  = "Workload Identity target for the coderd deployment"
+
+  depends_on = [google_project_service.default]
+}
+
+resource "google_project_iam_member" "coderd" {
+  for_each = toset(var.coderd_roles)
+
+  project = var.project
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.coderd.email}"
+}
+
+###
+# Workspace compute identity.
+#
+# The gce-compute template provisions GCE instances, and coderd runs the
+# provisioner in-process -- so the template's google provider authenticates as
+# the coderd pod, through the Workload Identity binding modules/k8s creates.
+# Nothing else is needed to give it credentials; it needs permissions.
+#
+# A custom role rather than roles/compute.instanceAdmin.v1, which is
+# project-wide: it would let coderd stop or delete the GKE node VMs the control
+# plane itself runs on. This grants what a workspace build needs and no more.
+###
+resource "google_project_iam_custom_role" "workspace_compute" {
+  project = var.project
+
+  # Suffixed like everything else here. Deleted custom roles are soft-deleted
+  # for seven days and their id stays reserved, so a fixed id would make a
+  # destroy-and-rebuild inside that window fail on a name that appears free.
+  role_id     = "coderWorkspaceCompute_${random_string.suffix.result}"
+  title       = "Coder Workspace Compute"
+  description = "Create and manage GCE workspace instances, and nothing else"
+
+  permissions = [
+    "compute.instances.create",
+    "compute.instances.delete",
+    "compute.instances.get",
+    "compute.instances.list",
+    "compute.instances.start",
+    "compute.instances.stop",
+    "compute.instances.update",
+    "compute.instances.setMetadata",
+    "compute.instances.setTags",
+    "compute.instances.setLabels",
+    "compute.instances.setServiceAccount",
+    "compute.instances.getSerialPortOutput",
+    "compute.disks.create",
+    "compute.disks.delete",
+    "compute.disks.get",
+    "compute.disks.list",
+    "compute.disks.use",
+    "compute.subnetworks.get",
+    "compute.subnetworks.use",
+    "compute.zones.get",
+    "compute.zones.list",
+    "compute.machineTypes.get",
+    "compute.machineTypes.list",
+    "compute.images.get",
+    "compute.images.useReadOnly",
+    "compute.zoneOperations.get",
+    "compute.globalOperations.get",
+  ]
+
+  depends_on = [google_project_service.default]
+}
+
+resource "google_project_iam_member" "coderd_workspace_compute" {
+  project = var.project
+  role    = google_project_iam_custom_role.workspace_compute.id
+  member  = "serviceAccount:${google_service_account.coderd.email}"
+}
+
+# Identity attached to workspace VMs. It holds no project roles at all, and is
+# not meant to: its purpose is to exist, so that the metadata server will mint
+# an instance identity token.
+#
+# That token is what lets the Coder agent authenticate with
+# auth = "google-instance-identity" instead of a token embedded in instance
+# metadata, where anyone with compute.instances.get could read it. Coderd
+# verifies the JWT against Google's public certificates.
+#
+# An access token minted for this account grants nothing, because nothing is
+# granted to it. Adding roles/logging.logWriter here would let workspaces ship
+# logs, and is the obvious first extension.
+resource "google_service_account" "workspace_vm" {
+  project      = var.project
+  account_id   = "workspace-vm-${random_string.suffix.result}"
+  display_name = "Coder Workspace VM Service Account"
+  description  = "Attached to GCE workspaces so the agent can use instance identity. Deliberately holds no roles"
+
+  depends_on = [google_project_service.default]
+}
+
+# Attaching a service account to an instance is itself a privileged act:
+# without actAs on the target account, the instance create fails even with the
+# compute permissions above.
+resource "google_service_account_iam_member" "coderd_act_as_workspace_vm" {
+  service_account_id = google_service_account.workspace_vm.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.coderd.email}"
+}
+
+###
+# Secret shells. Versions are populated out of band or by modules/k8s.
+###
+resource "google_secret_manager_secret" "default" {
+  for_each = toset(var.secret_ids)
+
+  project   = var.project
+  secret_id = "${each.value}-${random_string.suffix.result}"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.default]
+}
+
+# The owner's email and username are configuration rather than credentials, so
+# Terraform owns their versions outright -- edit the tfvars, re-apply, and the
+# secret follows. The password is deliberately absent: it is generated by
+# scripts/coder-admin-secrets.sh precisely so that no value anyone chose ends up
+# in a file or in state, and a version resource here would undo that.
+resource "google_secret_manager_secret_version" "coder_admin_email" {
+  secret      = google_secret_manager_secret.default["coder-admin-email"].id
+  secret_data = var.coder_admin_email
+}
+
+resource "google_secret_manager_secret_version" "coder_admin_username" {
+  secret      = google_secret_manager_secret.default["coder-admin-username"].id
+  secret_data = var.coder_admin_username
+}
