@@ -10,6 +10,13 @@
 # that pin nothing meaningful. Those are artefacts.
 modules/*/.terraform.lock.hcl
 
+# Template lock files ARE committed. Coder caches providers per template version
+# from the lockfile in the pushed tar; without one every workspace build
+# re-downloads them, which measured at 14-22s of each build. They are generated
+# for linux_amd64 as well as the workstation's own platform, because coderd runs
+# the provisioner in-cluster -- a lockfile holding only darwin_arm64 hashes
+# fails provider verification there rather than merely missing the cache.
+
 # Working notes and development plans, not project documentation.
 # The as-built design lives in docs/ARCHITECTURE.md.
 .plans/
