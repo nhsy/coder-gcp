@@ -153,7 +153,7 @@ digraph coder_on_gke {
 
     // ------------------------------------------------- workspaces as VMs
     subgraph cluster_vm {
-      label     = "coder-templates/gce-compute  ·  off-cluster"
+      label     = "coder-templates/gce  ·  off-cluster"
       labeljust = "l"
       fontsize  = 9.5
       fontcolor = "#B06000"
@@ -213,7 +213,7 @@ digraph coder_on_gke {
   alb -> gateway [label = "  443"]
   gateway -> coderd [label = "  Service \"coder\""]
 
-  // rank guides -- ingress and GKE stack; gce-compute and shared services
+  // rank guides -- ingress and GKE stack; gce and shared services
   // sit side by side on the rank below. Pull both from postgres so neither
   // ends up a rank lower than the other.
   postgres -> vm [style = invis]

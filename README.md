@@ -4,7 +4,7 @@ Terraform for a [Coder](https://coder.com) control plane on GKE Standard, with d
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture — what this Terraform creates, and why.
 
-This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-2` control nodes and `e2-standard-4` workspace nodes, two node pools, in-cluster PostgreSQL rather than Cloud SQL. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
+This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools, in-cluster PostgreSQL rather than Cloud SQL. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
 ![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](docs/architecture.png)
 
@@ -27,7 +27,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
-| `coder-templates/gce-compute` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
+| `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
 | `environments/dev.tfvars` | Lab sizing and project configuration |
 
 ## Usage
@@ -55,8 +55,9 @@ task coder:init            # create the owner account with it
 task coder:template:push   # register the workspace template
 ```
 
-`task coder:template:push:all` pushes both templates. Create and remove workspaces with
-`task coder:create -- <name> --template <kubernetes|gce-compute>` and `task coder:delete -- <name>`.
+`task workspace-image:mirror` copies the workspace image into Artifact Registry, off Docker Hub's
+shared pull limit; the Kubernetes template requires it. `task coder:template:push:all` pushes both templates. Create and remove workspaces with
+`task coder:create -- <name> --template <kubernetes|gce>` and `task coder:delete -- <name>`.
 Rich parameters have to be passed explicitly when there is no TTY, e.g.
 `--parameter machine_type=e2-standard-2 --parameter disk_size=50` — `--yes` skips the confirmation
 prompt but not the parameter prompts.

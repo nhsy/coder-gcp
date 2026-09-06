@@ -104,7 +104,7 @@ Pin a pool with `single_zone = true` rather than naming a zone. `local.node_pool
 
 ### Two workspace templates
 
-`coder-templates/kubernetes` runs workspaces as pods; `coder-templates/gce-compute` runs them as GCE
+`coder-templates/kubernetes` runs workspaces as pods; `coder-templates/gce` runs them as GCE
 VMs for work a pod cannot do. Users pick at create time. Push them with `task coder:template:push` and
 `task coder:template:push:gce` (or `:all`); create with `task coder:create -- <name> --template <t>`.
 
@@ -127,9 +127,81 @@ carry the random suffix. That is a deliberate exception to the tfvars-via-`awk` 
 push necessarily happens after the full stack is up — and it is a task-level var so the lookup does not
 run on every `task` invocation.
 
-**The agent's `init_script` is passed base64-encoded.** Inlining it into `bash -c` needs an escaping
-scheme that survives Terraform *and* the shell; getting it wrong collapses the script to one line and
-presents as `BINARY_DIR: unbound variable` on the serial console, not as a quoting error.
+**The agent's `init_script` is passed base64-encoded**, in its own `coder-init-b64` metadata key.
+Inlining it into `bash -c` needs an escaping scheme that survives Terraform *and* the shell; getting it
+wrong collapses the script to one line and presents as `BINARY_DIR: unbound variable` on the serial
+console, not as a quoting error. `startup.sh` reads the key back from the metadata server at boot and
+runs the agent under a `coder-agent.service` unit with `Restart=always` — `exec`-ing it from the
+startup script instead would make the agent *be* `google-startup-scripts.service`, with nothing to
+restart it short of a reboot.
+
+**`startup.sh` is `file()`d, not `templatefile()`d.** Keeping it free of Terraform interpolation is
+what lets `shellcheck` and the pre-commit hook lint it as ordinary bash; a `.tftpl` would work only
+until the script grew a shell variable of its own, at which point every `$` would need writing as `$$`
+and the file would stop being valid bash — lint-exempt exactly when it got complex enough to need
+linting. `task lint` covers it via `coder-templates/*/*.sh`.
+
+**The boot disk image is a family reference, and `name` and `image` are both in `ignore_changes`.**
+`data.google_compute_image.ubuntu.self_link` resolves to a *versioned* link that moves whenever
+Canonical publishes into the family. `boot_disk` is ForceNew and `auto_delete` is on, so consuming the
+self link means the next plan silently replaces the instance and destroys the user's disk; the
+provider's image diff suppressor absorbs a moving family, but only in the `project/family` form. `name`
+is the same hazard by a different route — it derives from the owner and workspace names, so a rename
+would rebuild the VM. The name is also truncated to 63 characters with any trailing hyphen stripped:
+Coder allows 32 characters for each half, so the join can overrun RFC1035 and fail at apply.
+
+**`disk_size` is `mutable = false` on purpose.** `initialize_params.size` is ForceNew, so a mutable
+parameter would offer a control that wipes the disk. Growable disks need the upstream shape instead — a
+standalone `google_compute_disk` attached with `auto_delete = false`.
+
+#### The pod path
+
+**Workspace objects are named from the workspace UUID, never from the owner and workspace names.**
+`local.instance` is `coder-${data.coder_workspace.me.id}`. Both names are mutable, and every use of
+this value is either immutable or destructive to change: the PVC name is ForceNew and
+`coder-workspace-ssd` sets `reclaim_policy = "Delete"`, so a rename deletes the home volume and its
+backing disk — silently, on a green build — while the Deployment's selector Kubernetes refuses to
+update at all. The UUID also keeps the `app.kubernetes.io/instance` **label value** inside its
+63-character ceiling: codersdk's `NameValid` caps each name at 32, so the old join could reach 71 and
+be rejected by the API server at apply time. The `com.coder.*` labels carry the names for `kubectl`,
+and `spec.hostname` carries the workspace name so the shell prompt is not a UUID.
+
+**The Deployment sets `strategy { type = "Recreate" }`.** `cpu` and `memory` are mutable, so changing
+either updates the pod template of a running workspace. The default RollingUpdate starts the
+replacement before terminating the original, and it cannot mount a ReadWriteOnce volume the outgoing
+pod still holds on another node — it fails as a Multi-Attach error and never converges, while
+`wait_for_rollout = false` reports success over the top. The same flag still masks a genuine
+Recreate failure: a resource bump the pinned single-zone pool cannot schedule deletes the running pod
+first and returns green with the workspace down.
+
+**Attribution labels go on metadata and the pod template, never on the selector.** A selector is
+immutable, so anything derived from a renameable value has to stay out of it. The email is an
+annotation because `@` is not legal in a label value.
+
+**`automount_service_account_token = false`.** Workspaces run untrusted developer code and nothing in
+one needs the Kubernetes API. Left at its default, every container carries a mountable API credential
+— the same class of hole the NetworkPolicy blackholing `169.254.169.254` closes for the node metadata
+server.
+
+**The workspace image is a required variable holding a pinned tag, pulled `IfNotPresent`.** `Always`
+re-pulls on every start, and those pulls leave through Cloud NAT — so the whole cluster presents one
+source address to Docker Hub and shares its anonymous allowance of 100 pulls per six hours, the same
+shared-address problem the Cloud Armor rate limit ran into. `task workspace-image:mirror` copies the
+image into the Artifact Registry that `modules/prereqs` has always created for it, and
+`task coder:template:push` passes the result. **The mirror is a registry-to-registry
+`docker buildx imagetools` copy of an explicitly resolved `linux/amd64` digest, and never a
+`docker pull --platform` round-trip through the local image store.** On an arm64 workstation the
+obvious form is silently wrong: a tag already present locally short-circuits the pull with "Image is
+up to date", `--platform` is ignored, and the arm64 image is pushed with an exit status of 0. It
+surfaces much later as `CrashLoopBackOff` with `exec format error` on a node. The script asserts the
+pushed manifest digest matches the one it selected, because the architecture of a single-platform
+manifest lives in its config blob where an `inspect` will not show it. `var.image` has **no default** and rejects `:latest`,
+because `IfNotPresent` turns a rolling tag into per-node caching: two workspaces on the same template
+version would run whatever image their node happened to have. The registry sets
+`immutable_tags = true` so that re-mirroring onto a live tag fails rather than causing that quietly.
+
+**Do not set `dir` on `coder_agent`.** The provider deprecated it, and it defaults to `$HOME`, which is
+already `/home/coder`. Setting it only produces warnings on every template push.
 
 ### The Cloud SQL seam
 

@@ -22,7 +22,7 @@ Generated from [`architecture.dot`](architecture.dot) — see the [README](../RE
 | `provisionerd` | In-process inside `coderd` | `CODER_PROVISIONER_DAEMONS=3`. External provisioners are a Premium feature and are not deployed. |
 | Workspace agent | Process inside each workspace pod | Dials out to `coderd`; workspaces need no inbound ports. |
 | Workspace (pod) | Deployment + PVC | Created by the Terraform template in `coder-templates/kubernetes`. |
-| Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce-compute`. Off-cluster, so unaffected by node pool scaling. |
+| Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce`. Off-cluster, so unaffected by node pool scaling. |
 | PostgreSQL | Helm release, single primary + PVC | System of record. Swappable for Cloud SQL — see [§7](#7-data-layer). |
 
 ---
@@ -163,7 +163,7 @@ Both pools come from one `google_container_node_pool` resource driven by `for_ea
 
 | Pool | Machine | Nodes | Taint / label |
 |---|---|---|---|
-| `control` | `e2-standard-2` | static, 1 per zone (3 total) | `workload=control:NoSchedule` · `coder.com/pool=control` |
+| `control` | `e2-standard-4` | static, 1 per zone (3 total) | `workload=control:NoSchedule` · `coder.com/pool=control` |
 | `workspaces` | `e2-standard-4` | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace` |
 
 Two constraints are enforced by variable validation, because the provider-level errors are opaque:
@@ -197,7 +197,7 @@ Per-zone pools earn their keep when machine type availability varies by zone —
 
 That is a licensing constraint rather than a sizing one. More than one `coderd` requires the replicas to coordinate — shared agent connections and a single leader for background work — and that coordination is a Premium feature, absent from the AGPL build deployed here (`coder licenses` is not even a subcommand of this binary). Extra replicas without it are not high availability.
 
-Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is a one-word tfvars change. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — 500m/2Gi against the reference architecture's 2000m/8Gi — because the lab's `e2-standard-2` control nodes cannot host the reference figures.
+Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is a one-word tfvars change. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — 500m/2Gi against the reference architecture's 2000m/8Gi — because three replicas at the reference figures would not fit the lab's control pool.
 
 There is deliberately **no PodDisruptionBudget**: chart 2.37.0 exposes no value for one, and the `coder.podDisruptionBudget` key that looks like it should work is silently ignored. Adding real protection means a separate `kubernetes_pod_disruption_budget_v1` resource, which is not currently declared.
 
@@ -215,7 +215,7 @@ Requests are sized for the lab machine type, not for the reference architecture.
 | PostgreSQL | 250m / 1Gi | 250m / 1Gi |
 | Workspace | half the chosen CPU / all the chosen memory | template parameter, up to 4 CPU / 8Gi |
 
-The reference architecture specifies `2000m` / `8Gi` for `coderd`. That will not schedule on an `e2-standard-2` and leaves the pod `Pending` with no obvious cause — the most likely way a first deployment fails to start.
+The reference architecture specifies `2000m` / `8Gi` for `coderd`. On the original `e2-standard-2` control nodes that would not schedule at all, leaving the pod `Pending` with no obvious cause — the most likely way a first deployment fails to start. The pool is now `e2-standard-4`, which fits one such replica but not the three a premium edition would ask for.
 
 ### Workspace requests track the node, not a fixed floor
 
@@ -230,7 +230,7 @@ The workspace pool is `e2-standard-4` for the same reason. After GKE node reserv
 | 2 CPU / 4 GiB (default) | 1000m / 4Gi | 3 | fits comfortably |
 | 4 CPU / 8 GiB (max) | 2000m / 8Gi | 1 | memory fits; the CPU *limit* sits ~12% above what one node can deliver, so a fully loaded workspace throttles slightly |
 
-On the original `e2-standard-2` the same 4 CPU / 8 GiB option was unservable in both dimensions — roughly 2.3× the available CPU and above total allocatable memory, so it OOM-killed rather than throttled.
+On an `e2-standard-2` the same 4 CPU / 8 GiB option was unservable in both dimensions — roughly 2.3× the available CPU and above total allocatable memory, so it OOM-killed rather than throttled.
 
 ---
 
@@ -275,6 +275,12 @@ The deployment is created with no users at all. `task coder:init` bootstraps the
 
 The workspace template in `coder-templates/kubernetes` is pushed with `task coder:template:push`, which needs that session to exist first. It exposes CPU, memory and home volume size as parameters, targets the workspace pool, runs as UID 1000 non-root, and removes the pod entirely on stop via `count = data.coder_workspace.me.start_count`.
 
+Three details of that template are load-bearing rather than stylistic:
+
+- **Objects are named from the workspace UUID, not from the owner and workspace names.** Both names are mutable, and the PVC name is ForceNew against a StorageClass with `reclaim_policy = "Delete"` — so a rename would delete the home volume and its disk on a green build, while the Deployment's selector is immutable and could not be updated at all. The UUID also keeps the `app.kubernetes.io/instance` label value inside its 63-character limit, which `coder-<owner>-<workspace>` could exceed at 71. The `com.coder.*` labels carry the names for `kubectl`, and `spec.hostname` carries the workspace name into the shell prompt.
+- **`strategy { type = "Recreate" }`.** CPU and memory are mutable parameters, so changing either updates the pod template of a running workspace. A RollingUpdate would start the replacement before terminating the original, and it cannot mount the ReadWriteOnce home volume the outgoing pod still holds — a Multi-Attach error that never converges, under a `wait_for_rollout = false` that reports success anyway.
+- **The image is a required variable holding a pinned tag, pulled `IfNotPresent`.** See [Image provenance](#image-provenance).
+
 ### Two templates
 
 `coder-templates/` holds two, and users choose at create time:
@@ -282,7 +288,7 @@ The workspace template in `coder-templates/kubernetes` is pushed with `task code
 | Template | Workspace is | Suits |
 |---|---|---|
 | `kubernetes` | a pod on the `workspaces` node pool | most work; fast start on the warm node, home volume persists |
-| `gce-compute` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — nested virtualisation, Docker, kernel work |
+| `gce` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — nested virtualisation, Docker, kernel work |
 
 The GCE template turns on capability the cluster cannot offer, and costs more attention for it:
 
@@ -300,7 +306,7 @@ The GCE template turns on capability the cluster cannot offer, and costs more at
   hairpins out through Cloud NAT and back past Cloud Armor, exactly as pod workspaces do.
 - **A stop leaves the instance in place.** `desired_status` flips to `TERMINATED` rather than the
   resource being destroyed, because destroying it would take the boot disk. Stopped, a workspace costs
-  only its disk; running, an `e2-standard-2` is roughly $50/month. **`task nodepool:stop` does not
+  only its disk; running, an `e2-standard-2` VM workspace is roughly $50/month. **`task nodepool:stop` does not
   touch VM workspaces** — they are not on the node pool, so a forgotten running VM keeps billing.
 - **PyCharm only.** The VS Code modules the Kubernetes template carries are deliberately absent: a
   narrower surface means fewer things installing themselves into the boot disk on every start.
@@ -310,19 +316,27 @@ The startup script hands the agent's `init_script` over **base64-encoded**. Inli
 collapses the multi-line script onto one line — which is exactly what happened first time round, and
 presents as `BINARY_DIR: unbound variable` on the serial console rather than as a quoting error.
 
-Three IDE modules from the Coder registry attach to the agent, each carrying the same `count` so they do not outlive a stopped workspace:
+One IDE module from the Coder registry attaches to the agent, carrying the same `count` so it does not outlive a stopped workspace:
 
 | Module | Reaches the pod via | Needs |
 |---|---|---|
 | `jetbrains` (`PY`) | JetBrains Toolbox on the user's machine | **PyCharm Professional licence** — Community cannot act as a remote backend — and Toolbox 2.7+ |
-| `code-server` | the browser | nothing local |
-| `vscode-desktop` | local VS Code | VS Code installed |
 
-None of them opens a port: the backend is installed into the pod over Coder's own tunnel, so `default-deny-ingress` on the workspaces namespace is untouched. The IDE backend downloads roughly 1–2 GB into `/home/coder` on first connect and persists there on the home volume.
+`code-server` and `vscode-desktop` were dropped: the narrower surface means fewer things installing themselves into the home volume on every start. The GCE template carries the same single module for the same reason.
+
+It does not open a port: the backend is installed into the pod over Coder's own tunnel, so `default-deny-ingress` on the workspaces namespace is untouched. The IDE backend downloads roughly 1–2 GB into `/home/coder` on first connect and persists there on the home volume.
 
 CPU and memory defaults were raised to 4 cores / 8 GB for this — JetBrains' comfortable floor for a remote backend, and the template's own maximum. A workspace running the PyCharm backend has little headroom left, which is a lab sizing consequence rather than a template one.
 
-The node pool no longer follows it all the way down. `min_count = 1` keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB `codercom/enterprise-base:ubuntu` with no layer cache. `task nodepool:stop` is now the only thing that takes the pool to zero.
+The node pool no longer follows it all the way down. `min_count = 1` keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB workspace image with no layer cache. That pull is now regional rather than transatlantic; see below. `task nodepool:stop` is now the only thing that takes the pool to zero.
+
+### Image provenance
+
+Workspace pods pull `IfNotPresent` from a tag mirrored into this deployment's Artifact Registry, not from Docker Hub. Three things drove that:
+
+- **Pulls share one source address.** Workspace nodes reach the internet through Cloud NAT, so the entire cluster presents a single IP to Docker Hub and shares its anonymous allowance of 100 pulls per six hours — the same shared-address problem that made a per-IP Cloud Armor rate limit unworkable. `image_pull_policy = "Always"` spent one of those pulls on every workspace start.
+- **`IfNotPresent` demands a pinned tag.** With a rolling tag the policy caches per node, so two workspaces on the same template version could run different images depending on where they scheduled. `var.image` therefore has no default and rejects `:latest`, and the registry sets `immutable_tags = true` so that re-mirroring onto a live tag fails rather than causing this quietly.
+- **The mirror must select the architecture explicitly.** `task workspace-image:mirror` performs a registry-to-registry `docker buildx imagetools` copy of a resolved `linux/amd64` digest. The obvious `docker pull --platform linux/amd64 && docker tag && docker push` is silently wrong from an arm64 workstation: if that tag is already in the local image store the pull short-circuits, `--platform` is ignored, and an arm64 image is pushed with an exit status of 0. It surfaces later as `CrashLoopBackOff` with `exec format error` on a node. The script verifies the pushed index declares exactly `linux/amd64` before reporting success.
 
 `coderd`'s Kubernetes service account holds namespaced Roles only — no cluster-wide permissions. These are created by the Helm chart via `serviceAccount.workspaceNamespaces` rather than by hand, so the verbs track whatever the chart version actually needs instead of a copy that silently drifts.
 
@@ -340,7 +354,7 @@ The node pool no longer follows it all the way down. `min_count = 1` keeps one w
 | Workload Identity | Enabled cluster-wide; no service account keys |
 | Shielded nodes | Secure boot, integrity monitoring |
 | Perimeter | Cloud Armor: allowlisted sources permitted, everything else denied 403. No rate limit — per-IP keying cannot distinguish callers behind Cloud NAT |
-| Image provenance | Artifact Registry provisioned for mirroring control plane and workspace images |
+| Image provenance | Workspace image mirrored into Artifact Registry with immutable tags; pods pull a pinned tag `IfNotPresent` |
 
 Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sink to BigQuery, and Coder's `CODER_EXTERNAL_TOKEN_ENCRYPTION_KEYS`. These are listed in the reference architecture and are appropriate for production, not for this lab.
 
@@ -461,11 +475,11 @@ Retained from the reference architecture without change: regional Standard clust
 
 ## 13. Cost
 
-Approximately **$250/month** at idle:
+Approximately **$400/month** at idle:
 
 | Item | Estimate |
 |---|---|
-| Control pool, 3 x `e2-standard-2` | ~$150 |
+| Control pool, 3 x `e2-standard-4` | ~$300 |
 | Regional GKE control plane fee | ~$75 |
 | NAT addresses, load balancer | ~$25 |
 | Workspace pool | $0 at zero; ~$100/node/month when running |
