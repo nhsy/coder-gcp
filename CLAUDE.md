@@ -53,7 +53,7 @@ These tasks are deliberately outside `task all`: they depend on DNS, TLS and a h
 ## Applying: the phased sequence
 
 ```
-task init → prereqs → nameservers → (delegate at registrar) → network → gke → credentials → k8s → apply
+task init → prereqs → nameservers → (delegate at registrar) → network → gke → credentials → k8s → monitoring → apply
 ```
 
 `task all` runs it; `task destroy` tears down innermost-first.
@@ -70,7 +70,7 @@ Targeted applies write only the outputs reachable from the targeted module, so m
 
 ## Architecture
 
-Four modules, applied in dependency order, each consuming the previous one's outputs:
+Five modules, applied in dependency order, each consuming the previous one's outputs — except `modules/monitoring`, which takes only the project and `unique_id` and could be applied at any point:
 
 | Module | Owns |
 |---|---|
@@ -78,6 +78,7 @@ Four modules, applied in dependency order, each consuming the previous one's out
 | `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
 | `modules/gke` | Regional GKE Standard cluster; node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
+| `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 
 Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` (workspace template, pushed with `task coder:template:push`), and `environments/dev.tfvars` (all lab sizing).
 
@@ -141,6 +142,20 @@ Gateway API (not Ingress), fronted by Cloud Armor, with Certificate Manager for 
 **The Cloud Armor rule allows, it does not throttle.** A 100 req/min `enforce_on_key = "IP"` limit used to sit on the allowlist rule and was removed: the NAT hairpin means the whole cluster shares one source address, so a per-IP threshold is a whole-cluster threshold that ordinary use crosses. It surfaced as 429s and as `coder templates push` failing with an empty error after a successful plan. Any future limit needs a key that distinguishes callers.
 
 The static global address and the A records that resolve to it live in `modules/prereqs`, not with the Gateway — the records belong with the zone, and routing them through `modules/k8s` would be a module cycle. `modules/k8s` consumes the reserved name as `var.lb_ip_address_name`. A consequence worth knowing: DNS resolves from `task prereqs` onward, well before the load balancer behind it exists.
+
+### Alerting reads GMP, not the cluster
+
+`modules/monitoring` holds one email notification channel (addressed to `var.coder_admin_email`) and five `google_monitoring_alert_policy` resources whose conditions are PromQL: coderd down, disconnected from PostgreSQL, no provisioner daemons, API 5xx over 5%, workspace builds failing. Cloud Monitoring evaluates the queries server-side against series GMP has already ingested, so the module touches only the `google` provider and never configures `kubernetes` or `helm`.
+
+A GMP `Rules` CRD in `charts/coder-prereqs` was the alternative and was rejected: its alerts need an Alertmanager and a config Secret in `gmp-public`, where a Cloud Monitoring policy reaches a native channel with neither.
+
+Three things about the queries that look like style and are not:
+
+- **`disable_metric_validation = true` on every condition.** Cloud Monitoring refuses to create a PromQL policy whose metric has no descriptor, and `coderd_*` descriptors exist only after coderd has been scraped. Without the flag the module cannot be applied before Coder is running.
+- **`up{job="coder"} == 0` needs its `or absent_over_time(...)` half.** A deleted pod stops producing the series rather than reporting zero, so the bare comparison goes quiet exactly when the control plane is most gone.
+- **The 5xx ratio needs `or vector(0)` on its numerator.** With no 5xx the numerator is an empty vector and the whole ratio returns no series — healthy by accident rather than by evaluation. Its 15-minute duration is likewise deliberate: ratio conditions produce false incidents below twice the evaluation interval.
+
+Alerts are scoped to the control plane. Adding one is a new entry in `local.alert_policies` in `modules/monitoring/main.tf`, not a new resource. A new email channel arrives `UNVERIFIED` — Google mails a confirmation link and delivers nothing until it is clicked.
 
 ## Gotchas
 

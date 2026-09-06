@@ -24,6 +24,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
+| `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce-compute` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
@@ -40,6 +41,7 @@ task network        # phase 2
 task gke            # phase 3
 task credentials
 task k8s            # phases 4-5
+task monitoring     # phase 6
 task apply          # full graph, untargeted
 ```
 
@@ -74,7 +76,7 @@ task all     -- -auto-approve      # reaches every phase
 
 `task test:ci` is the full verification gate and is what CI should call.
 
-`task nodepool:stop` scales all node pools to zero out of hours and `task nodepool:start` restores them. See [§12](docs/ARCHITECTURE.md#12-cost).
+`task nodepool:stop` scales all node pools to zero out of hours and `task nodepool:start` restores them. See [§13](docs/ARCHITECTURE.md#13-cost).
 
 > **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them rather than removing them. State deletion lives behind `task clean:state`, which prompts and refuses while the state still manages resources. `task destroy` is what you actually want.
 

@@ -1,0 +1,20 @@
+###
+# Alerting on the Coder control plane.
+#
+# Unlike modules/k8s this reads nothing from the cluster -- Cloud Monitoring
+# evaluates the PromQL server-side against series GMP has already ingested -- so
+# it needs no depends_on and configures no kubernetes or helm provider. It is
+# still a separate phase because the policies are only meaningful once coderd is
+# up and being scraped.
+#
+# The address is var.coder_admin_email rather than a dedicated alerting variable:
+# on this lab the owner of the deployment and the person who wants to hear about
+# it are the same, and a second copy of the value is a second thing to drift.
+###
+module "monitoring" {
+  source = "./modules/monitoring"
+
+  project     = var.project
+  unique_id   = module.prereqs.unique_id
+  alert_email = var.coder_admin_email
+}

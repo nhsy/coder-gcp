@@ -75,3 +75,13 @@ output "coder_ip_address" {
   description = "Static global address fronting Coder"
   value       = module.prereqs.lb_ip_address
 }
+
+output "alert_notification_channel" {
+  description = "Notification channel alerts are delivered to; unverified until the confirmation mail is acknowledged"
+  value       = module.monitoring.notification_channel_id
+}
+
+output "alert_policies" {
+  description = "Cloud Monitoring alert policies watching the Coder control plane"
+  value       = module.monitoring.alert_policy_names
+}

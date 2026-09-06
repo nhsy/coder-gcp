@@ -182,6 +182,11 @@ tasks:
     deps: ["validate"]
     cmd: terraform apply -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
 
+  monitoring:
+    desc: "Phase 6: notification channel and Coder alert policies"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.monitoring {{.CLI_ARGS}}
+
   apply:
     desc: Apply the full graph, no targeting
     deps: ["validate"]
@@ -197,11 +202,13 @@ tasks:
       - task: gke
       - task: credentials
       - task: k8s
+      - task: monitoring
       - task: apply
 
   destroy:
     desc: Destroy everything, innermost layer first
     cmds:
+      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} {{.CLI_ARGS}}
 

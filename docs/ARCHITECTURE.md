@@ -104,7 +104,7 @@ A single firewall rule permits the GKE control plane to reach node webhook ports
 
 ## 4. Ingress, TLS and load balancing
 
-Gateway API rather than the classic Ingress controller, using `gatewayClassName: gke-l7-global-external-managed`. The objects live in the local Helm chart `charts/coder-prereqs` because they are GKE-specific CRDs; managing them with `kubernetes_manifest` would require a live API server at plan time and break the phased workflow described in [§10](#10-phased-apply).
+Gateway API rather than the classic Ingress controller, using `gatewayClassName: gke-l7-global-external-managed`. The objects live in the local Helm chart `charts/coder-prereqs` because they are GKE-specific CRDs; managing them with `kubernetes_manifest` would require a live API server at plan time and break the phased workflow described in [§11](#11-phased-apply).
 
 | Object | Purpose |
 |---|---|
@@ -346,7 +346,41 @@ Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sin
 
 ---
 
-## 10. Phased apply
+## 10. Observability and alerting
+
+GKE ships metrics and logs to Cloud Operations: `SYSTEM_COMPONENTS` metrics, `SYSTEM_COMPONENTS` and `WORKLOADS` logs, and Google Managed Prometheus enabled on the cluster. `coderd` serves its own Prometheus metrics on `:2112` (`CODER_PROMETHEUS_ENABLE`), scraped every 30s by the `PodMonitoring` in `charts/coder-prereqs`. Coder's own telemetry — the phone-home to coder.com — is disabled, which is what produces the `telemetry disabled, unable to notify of security issues` line at startup.
+
+`modules/monitoring` turns those metrics into alerts: one email notification channel and five `google_monitoring_alert_policy` resources, addressed to `var.coder_admin_email`.
+
+| Alert | Condition | For |
+|---|---|---|
+| Control plane down | `min_over_time(up{job="coder"}[5m]) == 0 or absent_over_time(up{job="coder"}[10m])` | 5m |
+| Disconnected from PostgreSQL | `coder_pubsub_connected == 0` | 5m |
+| No provisioner daemons | `coderd_provisionerd_num_daemons == 0` | 10m |
+| API error rate above 5% | ratio of `coderd_api_requests_processed_total{code=~"5.."}` to all requests | 15m |
+| Workspace builds failing | `coderd_workspace_latest_build_status{status="failed"}` | 15m |
+
+Scope is the control plane itself. Node, load balancer and certificate health have their own console surfaces; these are the failures that mean Coder is broken while nobody is watching a dashboard.
+
+### Why Cloud Monitoring policies, not a GMP Rules CRD
+
+Managed Service for Prometheus offers a `Rules` CRD evaluated in-cluster by `rule-evaluator`, which is the more idiomatic Prometheus shape and would sit naturally alongside the `PodMonitoring` in `charts/coder-prereqs`. Its alerts go to an Alertmanager, though — which means deploying one and holding its configuration in a Secret in `gmp-public`. A `google_monitoring_alert_policy` with a `condition_prometheus_query_language` runs the same PromQL server-side and delivers to a native notification channel with none of that, and stays in Terraform with the rest of the stack.
+
+The consequence is that `modules/monitoring` touches only the `google` provider. It reads nothing from the cluster, so it configures neither the `kubernetes` nor the `helm` provider and imposes no ordering on the phased apply in [§11](#11-phased-apply).
+
+### Two things the queries cannot be written without
+
+`up{job="coder"} == 0` alone is insufficient. If the pod is deleted rather than failing, the series stops existing instead of going to zero, and the alert falls silent exactly when the control plane is most gone — hence the `absent_over_time` half.
+
+The error-rate ratio needs `or vector(0)` on its numerator. With no 5xx at all the numerator is an empty vector, the division returns no series, and the condition reads as healthy by accident rather than by evaluation. Its 15-minute window is also deliberate: Google documents ratio conditions producing false incidents when the duration is under twice the evaluation interval.
+
+Every condition sets `disable_metric_validation = true`. Cloud Monitoring refuses to create a PromQL policy whose metric has no descriptor yet, and `coderd_*` descriptors appear only once the deployment has been scraped — without the flag the module cannot be applied before Coder is running, which is an ordering constraint rather than a real dependency, since a condition on a missing metric simply evaluates empty.
+
+A new email notification channel is created `UNVERIFIED`. Google mails a confirmation link to the address and delivery does not begin until it is acknowledged; incidents appear in the console regardless.
+
+---
+
+## 11. Phased apply
 
 The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot evaluate before the cluster exists. `-target=module.<name>` resolves this: it restricts the graph, and because each module consumes the previous one's outputs, targeting `module.gke` implicitly includes `prereqs` and `network`. `module.k8s` falls outside the targeted graph for those phases, so neither provider is configured.
 
@@ -358,9 +392,10 @@ The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot
 | 2 | `module.network` |
 | 3 | `module.gke` |
 | 4-5 | `module.k8s` |
+| 6 | `module.monitoring` |
 | — | full graph, untargeted |
 
-Each phase's plan is cumulative, because every module consumes the previous one's outputs, and the full graph adds nothing beyond `module.k8s` — every resource lives in a module. DNS in particular resolves from phase 1 onward, because the address and its records are created in `modules/prereqs` (see [§4](#dns)).
+Each phase's plan is cumulative, because every module consumes the previous one's outputs, and the full graph adds nothing beyond `module.monitoring` — every resource lives in a module. `module.monitoring` is a phase only by convention: it depends on nothing in the cluster and could be applied at any point, but its alerts describe a control plane that has to exist first to be worth watching. DNS in particular resolves from phase 1 onward, because the address and its records are created in `modules/prereqs` (see [§4](#dns)).
 
 Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until the full graph has been applied.
 
@@ -406,7 +441,7 @@ Every other API in [§2](#2-project-and-identity) is declared in `modules/prereq
 
 ---
 
-## 11. Divergences from the reference architecture
+## 12. Divergences from the reference architecture
 
 | Reference architecture | This build | Reason |
 |---|---|---|
@@ -424,7 +459,7 @@ Retained from the reference architecture without change: regional Standard clust
 
 ---
 
-## 12. Cost
+## 13. Cost
 
 Approximately **$250/month** at idle:
 
