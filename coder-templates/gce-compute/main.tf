@@ -1,0 +1,266 @@
+terraform {
+  required_version = ">= 1.9.0"
+
+  required_providers {
+    coder = {
+      source  = "coder/coder"
+      version = "~> 2.0"
+    }
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 8.0"
+    }
+  }
+}
+
+provider "coder" {}
+
+# No credentials block. coderd runs the provisioner in-process, so ADC resolves
+# through the GKE metadata server to the coderd service account, which carries
+# the coderWorkspaceCompute custom role created by modules/prereqs.
+provider "google" {
+  project = var.project
+  region  = var.region
+  zone    = var.zone
+}
+
+data "coder_workspace" "me" {}
+data "coder_workspace_owner" "me" {}
+
+###
+# Template variables. Supplied at push time by task coder:template:push:gce,
+# because the subnetwork and service account names carry the deployment's
+# random suffix.
+###
+variable "project" {
+  description = "GCP project the workspace instances are created in"
+  type        = string
+}
+
+variable "region" {
+  description = "Region the workspace instances are created in"
+  type        = string
+  default     = "europe-west1"
+}
+
+variable "zone" {
+  description = "Zone the workspace instances are created in. Instances are zonal, so a workspace lives and dies with this zone"
+  type        = string
+  default     = "europe-west1-b"
+}
+
+variable "subnetwork" {
+  description = "Name of the workspace subnet. Private Google Access is on and there is no external IP, so egress to Google APIs stays internal"
+  type        = string
+}
+
+variable "service_account" {
+  description = "Email of the service account attached to workspace VMs. Holds no roles; it exists so the metadata server will mint an instance identity token for the agent"
+  type        = string
+}
+
+locals {
+  # Instance names are per-project and must be RFC1035: lowercase, starting
+  # with a letter, no trailing hyphen. Workspace and owner names are already
+  # constrained by Coder, so lowercasing is enough.
+  instance = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
+
+  # A stopped workspace keeps its disk, so the instance resource has to exist
+  # in both states -- see the comment on desired_status below.
+  running = data.coder_workspace.me.start_count == 1
+}
+
+data "coder_parameter" "machine_type" {
+  name         = "machine_type"
+  display_name = "Machine type"
+  description  = "e2 series. The instance is billed while running, whatever the workspace is doing"
+  default      = "e2-standard-2"
+  mutable      = true
+
+  option {
+    name  = "e2-standard-2 (2 vCPU, 8 GB)"
+    value = "e2-standard-2"
+  }
+
+  option {
+    name  = "e2-standard-4 (4 vCPU, 16 GB)"
+    value = "e2-standard-4"
+  }
+}
+
+data "coder_parameter" "disk_size" {
+  name         = "disk_size"
+  display_name = "Boot disk size"
+  description  = "GB of persistent disk. Survives a stop and is billed while the workspace exists, running or not"
+  type         = "number"
+  default      = "50"
+  mutable      = false
+
+  validation {
+    min = 30
+    max = 200
+  }
+}
+
+resource "coder_agent" "main" {
+  os   = "linux"
+  arch = "amd64"
+
+  # Instance identity rather than a token. The agent asks the metadata server
+  # for a signed JWT and coderd verifies it against Google's public
+  # certificates, so no credential is written into instance metadata where
+  # anyone holding compute.instances.get could read it. This is the whole
+  # reason the workspace VMs carry a service account at all.
+  auth = "google-instance-identity"
+
+  startup_script = <<-EOT
+    set -e
+    # Code lives in git: the boot disk is convenience, not durable storage.
+  EOT
+
+  metadata {
+    display_name = "CPU Usage"
+    key          = "cpu"
+    script       = "coder stat cpu"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "RAM Usage"
+    key          = "mem"
+    script       = "coder stat mem"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "Disk Usage"
+    key          = "disk"
+    script       = "coder stat disk --path /"
+    interval     = 60
+    timeout      = 1
+  }
+}
+
+data "google_compute_image" "ubuntu" {
+  family  = "ubuntu-2404-lts-amd64"
+  project = "ubuntu-os-cloud"
+}
+
+# Deliberately NOT gated on start_count, unlike the pod in the kubernetes
+# template. Destroying the instance would take the boot disk with it, so a stop
+# has to leave the resource in place and change its run state instead.
+resource "google_compute_instance" "workspace" {
+  name         = local.instance
+  machine_type = data.coder_parameter.machine_type.value
+  zone         = var.zone
+
+  desired_status = local.running ? "RUNNING" : "TERMINATED"
+
+  # Required for two mutable things here: machine_type, which GCE will not
+  # change on a running instance, and the service_account block.
+  allow_stopping_for_update = true
+
+  boot_disk {
+    auto_delete = true
+
+    initialize_params {
+      image = data.google_compute_image.ubuntu.self_link
+      size  = data.coder_parameter.disk_size.value
+      type  = "pd-balanced"
+    }
+  }
+
+  network_interface {
+    subnetwork = var.subnetwork
+    # No access_config, so no external IP. Google API calls go over Private
+    # Google Access; everything else, the agent's connection to the public
+    # Coder URL included, leaves through Cloud NAT -- whose addresses are
+    # already on the Cloud Armor allowlist.
+  }
+
+  # scopes is required by the provider even though the account holds no roles,
+  # so a token minted with cloud-platform scope still authorises nothing.
+  service_account {
+    email  = var.service_account
+    scopes = ["cloud-platform"]
+  }
+
+  metadata = {
+    # The agent runs as an unprivileged user; the image has no coder user, so
+    # it is created first. A stopped instance re-runs this on restart, and the
+    # agent is idempotent, so it reconnects rather than duplicating anything.
+    #
+    # No token appears here: init_script authenticates via instance identity.
+    startup-script = <<-META
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      if ! id coder >/dev/null 2>&1; then
+        useradd --create-home --shell=/bin/bash --groups=sudo coder
+        echo "coder ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/coder
+      fi
+
+      # base64, not an inlined script. The init script is multi-line and
+      # carries quotes of its own, so passing it to bash -c means picking an
+      # escaping scheme that survives Terraform and the shell -- and getting it
+      # wrong collapses it onto one line, where the first variable it sets is
+      # never assigned and the agent dies on "unbound variable". Encoding
+      # sidesteps quoting and heredoc dedent alike: the payload is one line of
+      # [A-Za-z0-9+/=] whatever the script contains.
+      echo '${base64encode(coder_agent.main.init_script)}' | base64 -d >/usr/local/share/coder-init.sh
+      chmod 0755 /usr/local/share/coder-init.sh
+
+      exec sudo -H -u coder /bin/bash /usr/local/share/coder-init.sh
+    META
+
+    # The serial console carries this script's output, and is the only way to
+    # debug an instance whose agent never registers.
+    serial-port-logging-enable = "TRUE"
+
+    block-project-ssh-keys = "TRUE"
+  }
+
+  labels = {
+    coder-workspace = lower(data.coder_workspace.me.name)
+    coder-owner     = lower(data.coder_workspace_owner.me.name)
+  }
+}
+
+resource "coder_metadata" "workspace" {
+  resource_id = google_compute_instance.workspace.id
+
+  item {
+    key   = "machine type"
+    value = data.coder_parameter.machine_type.value
+  }
+
+  item {
+    key   = "zone"
+    value = var.zone
+  }
+
+  item {
+    key   = "internal IP"
+    value = google_compute_instance.workspace.network_interface[0].network_ip
+  }
+}
+
+###
+# PyCharm only. The VS Code modules the kubernetes template carries are
+# deliberately absent here: this template exists for work that needs a VM, and
+# a narrower surface means fewer things installing themselves into the boot
+# disk on every start.
+#
+# PY is PyCharm Professional; Community cannot act as a remote backend. The
+# handoff is client-side over the agent's tunnel, so no port is opened.
+###
+module "jetbrains" {
+  count    = data.coder_workspace.me.start_count
+  source   = "registry.coder.com/coder/jetbrains/coder"
+  version  = "1.4.0"
+  agent_id = coder_agent.main.id
+  folder   = "/home/coder"
+  default  = ["PY"]
+}
