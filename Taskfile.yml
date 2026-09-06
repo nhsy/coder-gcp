@@ -1,0 +1,413 @@
+# https://taskfile.dev
+
+version: '3'
+
+vars:
+  TFVARS: environments/dev.tfvars
+  PROJECT:
+    sh: awk -F'"' '/^project/ {print $2}' environments/dev.tfvars
+  REGION:
+    sh: awk -F'"' '/^region/ {print $2}' environments/dev.tfvars
+  DOMAIN:
+    sh: awk -F'"' '/^dns_domain/ {print $2}' environments/dev.tfvars
+  ADMIN_EMAIL:
+    sh: awk -F'"' '/^coder_admin_email/ {print $2}' environments/dev.tfvars
+  ADMIN_USERNAME:
+    sh: awk -F'"' '/^coder_admin_username/ {print $2}' environments/dev.tfvars
+  TEMPLATE_DIR: coder-templates/kubernetes
+  TEMPLATE_NAME: kubernetes
+
+  # GCE workspaces are zonal. Pinned to the same zone as the workspaces node
+  # pool so pod and VM workspaces share a failure domain rather than doubling it.
+  WORKSPACE_ZONE: europe-west1-b
+
+env:
+  TF_IN_AUTOMATION: "1"
+
+tasks:
+  default:
+    desc: List available tasks
+    cmd: task --list
+    silent: true
+
+  ###
+  # Standard interface
+  ###
+  init:
+    desc: One-time setup -- dependency checks, bootstrap APIs, hooks, provider init
+    cmds:
+      - task: deps
+      - task: apis
+      - task: pre-commit-install
+      - task: tf-init
+      - cmd: |
+          echo
+          echo "Setup complete for project {{.PROJECT}} in {{.REGION}}."
+          echo "Next: task prereqs, then task nameservers to delegate the zone."
+        silent: true
+
+  setup:
+    desc: Alias for init
+    cmds:
+      - task: init
+
+  deps:
+    desc: Check required CLIs and cloud credentials
+    cmds:
+      - ./scripts/check-tools.sh
+      - ./scripts/check-auth.sh {{.PROJECT}}
+
+  # Provider/module init only. Read-only tasks depend on this rather than on
+  # `init`, which would otherwise enable APIs and install hooks as a side
+  # effect of running `task plan`.
+  tf-init:
+    internal: false
+    desc: Initialise Terraform providers and modules
+    cmd: terraform init -input=false
+
+  fmt:
+    desc: Format all Terraform
+    cmd: terraform fmt -recursive
+
+  validate:
+    desc: Validate the configuration
+    deps: ["tf-init"]
+    cmd: terraform validate
+
+  build:
+    desc: Nothing to compile; validates the configuration instead
+    cmds:
+      - task: validate
+
+  plan:
+    desc: Plan the full graph
+    deps: ["tf-init"]
+    cmd: terraform plan -var-file={{.TFVARS}} {{.CLI_ARGS}}
+
+  test:
+    desc: Validate and plan
+    deps: ["tf-init"]
+    cmds:
+      - terraform validate
+      - terraform plan -var-file={{.TFVARS}} {{.CLI_ARGS}}
+
+  test:all:
+    desc: Terraform checks plus Helm chart rendering
+    cmds:
+      - task: test
+      - helm lint charts/coder_prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip
+      - helm template coder-prereqs charts/coder_prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip > /dev/null
+
+  test:ci:
+    desc: Full verification pipeline as run in CI
+    cmds:
+      - task: lint
+      - task: test:all
+
+  lint:
+    desc: Formatting, Terraform linting, secret scanning and shell linting
+    cmds:
+      - terraform fmt -check -recursive
+      - tflint --recursive
+      # `gitleaks dir` scans the working tree. `gitleaks detect` scans git
+      # history, which passes vacuously when there are no commits yet.
+      - gitleaks dir . --no-banner --redact
+      - shellcheck scripts/*.sh
+
+  up:
+    desc: Apply the full graph
+    cmds:
+      - task: apply
+
+  down:
+    desc: Destroy everything
+    cmds:
+      - task: destroy
+
+  clean:
+    desc: Remove Terraform caches, lock artefacts and temporary files
+    cmds:
+      # Provider caches, including the per-module ones the terraform_validate
+      # pre-commit hook leaves behind.
+      - find . -type d -name '.terraform' -prune -exec rm -rf {} +
+      - find ./modules -name '.terraform.lock.hcl' -delete
+      - find . -name '*.tfplan' -delete
+      - rm -rf .tmp
+    ignore_error: true
+
+  # State deletion is deliberately NOT part of `clean`. With no remote backend
+  # configured, terraform.tfstate is the only record of what exists in GCP, so
+  # removing it while resources are live orphans them rather than removing
+  # them -- they keep billing and have to be tracked down by hand.
+  clean:state:
+    desc: "DESTRUCTIVE: delete local Terraform state. Run task destroy first"
+    prompt: This deletes local Terraform state. Any live infrastructure becomes unmanaged and must be removed by hand. Continue?
+    cmd: ./scripts/clean-state.sh
+
+  ###
+  # Phased apply.
+  #
+  # -target restricts the graph so each layer can be stood up on its own, and
+  # create_k8s=false short-circuits every in-cluster resource until the
+  # cluster actually exists. Terraform prints a "resource targeting is for
+  # exceptional circumstances" warning on each of these -- that is expected.
+  #
+  # Every terraform task passes through anything after `--`, so flags like
+  # -auto-approve, -refresh=false or -replace=... need no Taskfile change:
+  #
+  #   task prereqs -- -auto-approve
+  #   task apply   -- -auto-approve -refresh=false
+  #
+  # CLI_ARGS is global, so `task all -- -auto-approve` reaches every phase.
+  ###
+  prereqs:
+    desc: "Phase 1: APIs, DNS zone, Artifact Registry, service accounts"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.prereqs {{.CLI_ARGS}}
+
+  network:
+    desc: "Phase 2: VPC, subnets, NAT"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.network {{.CLI_ARGS}}
+
+  gke:
+    desc: "Phase 3: GKE cluster and node pools"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -var create_k8s=false -target=module.gke {{.CLI_ARGS}}
+
+  k8s:
+    desc: "Phases 4-5: namespaces, PostgreSQL, Coder, Gateway, certificate"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
+
+  apply:
+    desc: Apply the full graph, no targeting
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} {{.CLI_ARGS}}
+
+  all:
+    desc: Run every phase in order
+    cmds:
+      - task: init
+      - task: prereqs
+      - task: delegation-check
+      - task: network
+      - task: gke
+      - task: credentials
+      - task: k8s
+      - task: apply
+
+  destroy:
+    desc: Destroy everything, innermost layer first
+    cmds:
+      - terraform destroy -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -var create_k8s=false {{.CLI_ARGS}}
+
+  ###
+  # Out-of-hours shutdown
+  #
+  # Resizes every pool. Terraform's declared node_count is left untouched, so
+  # `nodepool:start` restores them by reconciling the drift.
+  ###
+  nodepool:stop:
+    desc: Scale all node pools to zero. Coder goes offline; data survives
+    cmd: ./scripts/resize-nodes.sh {{.PROJECT}} {{.REGION}} 0
+
+  nodepool:start:
+    desc: Restore all node pools to their declared sizes
+    cmds:
+      - task: gke
+
+  nodepool:resize:
+    desc: "Resize a node pool. Usage: task nodepool:resize -- <count> [pool]"
+    cmd: ./scripts/resize-nodes.sh {{.PROJECT}} {{.REGION}} {{.CLI_ARGS}}
+
+  ###
+  # Operations
+  ###
+  apis:
+    desc: Enable the bootstrap Google APIs. modules/prereqs enables the rest
+    cmd: ./scripts/enable-apis.sh {{.PROJECT}}
+
+  apis-list:
+    desc: Show which APIs are currently enabled on the project
+    cmd: gcloud services list --enabled --project {{.PROJECT}} --format='value(config.name)' | sort
+
+  credentials:
+    desc: Fetch cluster credentials
+    cmd: ./scripts/get-credentials.sh {{.PROJECT}} {{.REGION}}
+
+  nameservers:
+    desc: Print the nameservers to delegate at the registrar
+    cmd: terraform output -json dns_zone_name_servers
+
+  delegation-check:
+    desc: Verify the zone is delegated. Certificate issuance blocks until it is
+    cmd: ./scripts/delegation-check.sh {{.DOMAIN}}
+
+  output:
+    desc: Show Terraform outputs
+    cmd: terraform output
+
+  coder:logs:
+    desc: Tail the control plane logs
+    cmds:
+      - kubectl wait --for=condition=Ready pod -l app.kubernetes.io/name=coder -n coder --timeout=5m
+      - kubectl logs -n coder -l app.kubernetes.io/name=coder -f
+
+  coder:events:
+    desc: Watch events in the coder namespace
+    cmd: kubectl get events -n coder --sort-by=.lastTimestamp -w
+
+  gateway-status:
+    desc: Show Gateway API objects
+    cmd: kubectl get gateway,httproute,gcpbackendpolicy -n coder -o wide
+
+  # Looked up by domain rather than by name. The certificate name carries the
+  # random suffix, which is only reachable through `terraform output` and so is
+  # absent after a targeted phased apply. `list` returns everything `describe`
+  # does here, and needs no name to get there.
+  cert-status:
+    desc: Certificate Manager state. PROVISIONING usually means DNS delegation is incomplete
+    cmd: |
+      out="$(gcloud certificate-manager certificates list \
+        --project {{.PROJECT}} \
+        --filter='managed.domains=({{.DOMAIN}})' \
+        --format='yaml(name,managed.state,managed.domains,managed.authorizationAttemptInfo,expireTime)')"
+
+      if [[ -z "${out}" ]]; then
+        echo "No certificate for {{.DOMAIN}} in {{.PROJECT}}. It is created by 'task k8s'." >&2
+        exit 1
+      fi
+
+      echo "${out}"
+
+  armor-check:
+    desc: Prove the NAT hairpin path is allowlisted. Expect 200, not 403
+    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}"
+
+  gateway-check:
+    desc: Curl the public endpoint from here. Proves TLS, routing and the management IP allowlist
+    cmd: ./scripts/gateway-check.sh "{{.DOMAIN}}"
+
+  # gateway-check asserts; this one just shows. Reach for it when a specific
+  # path or header is in question rather than the health of the path as a whole.
+  curl-check:
+    desc: "Curl one path on the Coder endpoint. Usage: task curl-check -- /api/v2/buildinfo"
+    cmd: |
+      path='{{.CLI_ARGS}}'
+      curl -sS --max-time 15 -D - -o - \
+        -w '\n--\nHTTP %{http_code}  ip=%{remote_ip}  tls_verify=%{ssl_verify_result}  %{time_total}s\n' \
+        "https://{{.DOMAIN}}${path:-/healthz}"
+
+  ui:
+    desc: Open the Coder dashboard
+    cmd: open "https://{{.DOMAIN}}"
+
+  ###
+  # Workspace templates
+  #
+  # The Coder CLI is a client of the control plane's public API, not of the
+  # cluster: these need DNS, TLS and a session token rather than kubeconfig,
+  # and so only work once `task gateway-check` passes.
+  #
+  # Templates are deliberately outside `task all`. `coder templates push`
+  # registers a new version that coderd applies on every workspace build, so
+  # pushing is a deploy of its own, not a phase of the infrastructure apply.
+  ###
+  # Bootstrap order: admin-secrets generates the password, init creates the
+  # owner account with it, and only then is there a session for template:push.
+  coder:admin-secrets:
+    desc: Generate the owner password into Secret Manager. Leaves an existing one alone
+    cmd: ./scripts/coder-admin-secrets.sh {{.PROJECT}}
+
+  coder:init:
+    desc: Create the initial Coder owner account. Succeeds once, then no-ops
+    cmd: ./scripts/coder-init.sh {{.PROJECT}} "https://{{.DOMAIN}}" "{{.ADMIN_EMAIL}}" "{{.ADMIN_USERNAME}}"
+
+  # Copied rather than printed: a password echoed to the terminal survives in
+  # scrollback and in any session recording. Use the script directly if you
+  # actually need it on stdout.
+  coder:admin-password:
+    desc: Copy the owner password from Secret Manager to the clipboard
+    cmds:
+      - ./scripts/coder-admin-secrets.sh {{.PROJECT}} --show | tr -d '\n' | pbcopy
+      - cmd: echo "Owner password copied to the clipboard. Sign in as {{.ADMIN_USERNAME}} at https://{{.DOMAIN}}"
+        silent: true
+
+  coder:login:
+    desc: Authenticate the Coder CLI against the control plane
+    cmd: coder login "https://{{.DOMAIN}}"
+
+  coder:template:push:
+    desc: "Push the workspace template as a new active version. Usage: task coder:template:push -- --yes"
+    cmd: >-
+      coder templates push {{.TEMPLATE_NAME}}
+      --directory {{.TEMPLATE_DIR}}
+      {{.CLI_ARGS}}
+
+  # The subnetwork and service account names carry the deployment's random
+  # suffix, so this task reads terraform output -- deliberately, and only here.
+  # It is a task-level var rather than a global one so the lookup does not run
+  # on every `task` invocation, and the CLAUDE.md rule about preferring tfvars
+  # does not bite: a template push necessarily happens after the full stack is
+  # up, which is exactly when the outputs exist.
+  coder:template:push:gce:
+    desc: Push the gce-compute workspace template. Workspaces are GCE VMs, not pods
+    vars:
+      WORKSPACE_SUBNET:
+        sh: terraform output -raw workspace_subnet_name
+      WORKSPACE_SA:
+        sh: terraform output -raw workspace_gce_service_account_email
+    cmd: >-
+      coder templates push gce-compute
+      --directory coder-templates/gce-compute
+      --variable project={{.PROJECT}}
+      --variable region={{.REGION}}
+      --variable zone={{.WORKSPACE_ZONE}}
+      --variable subnetwork={{.WORKSPACE_SUBNET}}
+      --variable service_account={{.WORKSPACE_SA}}
+      {{.CLI_ARGS}}
+
+  # Templates are pushed, not applied, so there is no ordering guarantee with
+  # the Terraform phases beyond "the stack is up".
+  coder:template:push:all:
+    desc: Push every workspace template
+    cmds:
+      - task: coder:template:push
+      - task: coder:template:push:gce
+
+  coder:create:
+    desc: "Create a workspace. Usage: task coder:create -- <name> [--template gce-compute]"
+    cmd: >-
+      coder create {{.CLI_ARGS}}
+      {{if not (contains "--template" .CLI_ARGS)}}--template {{.TEMPLATE_NAME}}{{end}}
+      --yes
+
+  coder:delete:
+    desc: "Delete a workspace and everything it provisioned. Usage: task coder:delete -- <name>"
+    prompt: This destroys the workspace and its disk. Continue?
+    cmd: coder delete {{.CLI_ARGS}} --yes
+
+  coder:template:list:
+    desc: List the templates registered with the control plane
+    cmd: coder templates list
+
+  coder:template:versions:
+    desc: Show the version history of the workspace template
+    cmd: coder templates versions list {{.TEMPLATE_NAME}}
+
+  coder:workspaces:
+    desc: List workspaces and their state. Check this before nodepool:stop
+    cmd: coder list --all
+
+  ###
+  # Quality gates
+  ###
+  pre-commit-install:
+    desc: Install the git pre-commit hooks
+    cmd: pre-commit install
+
+  pre-commit:
+    desc: Run all pre-commit hooks against every file
+    cmd: pre-commit run --all-files

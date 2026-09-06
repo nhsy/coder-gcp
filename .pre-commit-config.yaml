@@ -1,0 +1,38 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: ["--allow-multiple-documents"]
+        # Helm templates are Go templates, not valid YAML until rendered.
+        exclude: ^charts/.*/templates/
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.96.3
+    hooks:
+      - id: terraform_fmt
+      - id: terraform_validate
+        # Root only. `terraform validate` at the root already validates every
+        # child module transitively, and the modules here are not standalone
+        # consumables. Validating each directory separately additionally means
+        # several terraform processes instantiating the same provider binary
+        # at once, which reliably fails the go-plugin handshake.
+        files: ^[^/]+\.tf$
+      - id: terraform_tflint
+        exclude: ^coder-templates/
+
+  # Secret scanning. gitleaks rather than detect-secrets: running both means
+  # maintaining two ignore mechanisms for one job, and detect-secrets requires
+  # a committed baseline file.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/koalaman/shellcheck-precommit
+    rev: v0.10.0
+    hooks:
+      - id: shellcheck

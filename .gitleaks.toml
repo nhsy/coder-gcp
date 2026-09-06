@@ -1,0 +1,19 @@
+# Auto-discovered by gitleaks at the scan root, so both `task lint` and the
+# pre-commit hook pick it up without a --config flag.
+[extend]
+useDefault = true
+
+# Terraform state is gitignored and never committed, but `gitleaks dir` walks
+# the working tree rather than the index, so it reads state anyway. State
+# legitimately holds every generated credential in the stack -- the Postgres
+# password among them -- so scanning it reports secrets that are working-tree
+# artefacts and cannot reach a commit. Excluding the paths keeps the gate
+# meaningful; the hook still scans everything git actually tracks.
+[[allowlists]]
+description = "Terraform state and plan files"
+paths = [
+  '''\.tfstate$''',
+  '''\.tfstate\.backup$''',
+  '''\.tfstate\.d/''',
+  '''\.plan$''',
+]

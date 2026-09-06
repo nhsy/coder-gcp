@@ -1,0 +1,130 @@
+#!/bin/bash
+#
+# Probe the public Coder endpoint from this machine.
+#
+# This is the outside-in counterpart to armor-check.sh. That one proves the
+# Cloud NAT hairpin is allowlisted by curling from inside the cluster; this one
+# proves the path an operator or user actually takes: public DNS -> the global
+# load balancer -> Cloud Armor's management-IP allowlist -> the Gateway's
+# HTTPRoute -> coderd. A failure here and a pass there means the allowlist has
+# the NAT addresses but not your current management IP, which is easy to hit
+# because data.http.management_ip is only re-read at plan time.
+#
+# The apex and the wildcard are both checked. They are separate Gateway
+# listeners sharing one certificate, and workspace apps are served off the
+# wildcard, so the apex alone passing does not prove workspaces will load.
+#
+# The domain is passed in rather than read from `terraform output`, because the
+# root outputs are only written by an untargeted apply -- after the phased
+# sequence alone, coder_url is absent from state and the lookup fails.
+#
+# Usage: gateway-check.sh <domain>
+#
+set -euo pipefail
+
+readonly RESOLVER="@1.1.1.1"
+readonly TIMEOUT=15
+readonly PATH_HEALTHZ="/healthz"
+
+# probe() exit statuses. RC_BROKEN means the path itself does not work -- no
+# connection, no TLS, or the load balancer refusing. RC_UNEXPECTED means the
+# request reached coderd and it answered with something other than 200.
+readonly RC_BROKEN=2
+readonly RC_UNEXPECTED=3
+
+# One request, every fact worth having. ssl_verify_result is 0 only when the
+# served chain validates against the local trust store, which is the check a
+# browser makes and a `curl -k` would hide.
+readonly WRITE_OUT='%{http_code} %{remote_ip} %{ssl_verify_result} %{time_total}'
+
+# curl collapses every failure into "connection refused"-shaped noise unless
+# the exit status is read back, and the common ones each point somewhere
+# different.
+curl_error() {
+  case "${1}" in
+    6)  echo "could not resolve the host" ;;
+    7)  echo "could not connect to the load balancer" ;;
+    28) echo "timed out after ${TIMEOUT}s" ;;
+    35) echo "TLS handshake failed" ;;
+    60) echo "certificate did not validate against the local trust store" ;;
+    *)  echo "curl exited ${1}" ;;
+  esac
+}
+
+probe() {
+  local host="${1}" label="${2}"
+  local out code verify ip time rc=0
+
+  out="$(curl -sS -o /dev/null --max-time "${TIMEOUT}" \
+    -w "${WRITE_OUT}" "https://${host}${PATH_HEALTHZ}" 2>/dev/null)" || rc=$?
+
+  if ((rc != 0)); then
+    printf '%-10s %s: %s\n' "${label}" "${host}" "$(curl_error "${rc}")"
+    return "${RC_BROKEN}"
+  fi
+
+  read -r code ip verify time <<<"${out}"
+
+  printf '%-10s %s -> %s  HTTP %s  tls=%s  %.2fs\n' \
+    "${label}" "${host}" "${ip}" "${code}" \
+    "$([[ "${verify}" == "0" ]] && echo ok || echo "FAILED(${verify})")" \
+    "${time}"
+
+  # Exit status distinguishes "this path is broken" from "coderd answered with
+  # something other than 200", because the wildcard tolerates the latter and
+  # must not tolerate the former.
+  case "${code}" in
+    200) return 0 ;;
+    403)
+      echo "  Denied by Cloud Armor. Your management IP is not in the allowlist." >&2
+      echo "  It is read at plan time; re-run 'task apply' if your address changed." >&2
+      return "${RC_BROKEN}"
+      ;;
+    500 | 502 | 503 | 504)
+      echo "  Reached the load balancer but not a healthy backend." >&2
+      echo "  Check 'task gateway-status' and 'task coder:logs'." >&2
+      return "${RC_BROKEN}"
+      ;;
+    *) return "${RC_UNEXPECTED}" ;;
+  esac
+}
+
+main() {
+  local domain="${1:?domain required}"
+  local wildcard="probe.${domain}"
+  local failed=0
+
+  echo "Public DNS:"
+  for host in "${domain}" "${wildcard}"; do
+    printf '  %-28s %s\n' "${host}" \
+      "$(dig +short A "${host}" "${RESOLVER}" | tr '\n' ' ' | sed 's/ $//' || true)"
+  done
+  echo
+
+  # Worth naming explicitly: a zone with no A records still delegates, so
+  # task delegation-check passes and the certificate reaches ACTIVE while
+  # nothing resolves. "Could not resolve" reads like a delegation problem.
+  if [[ -z "$(dig +short A "${domain}" "${RESOLVER}")" ]]; then
+    echo "No A record for ${domain}." >&2
+    echo "They are created by modules/prereqs -- run 'task prereqs'." >&2
+    exit 1
+  fi
+
+  probe "${domain}" "apex" || failed=1
+
+  # Any label resolves through the wildcard A record; this one is arbitrary.
+  # Workspace apps are served here, so a broken path is a real failure -- but
+  # coderd may legitimately answer a health probe on an unknown subdomain with
+  # something other than 200, and that is not.
+  probe "${wildcard}" "wildcard" || (($? != RC_BROKEN)) || failed=1
+
+  echo
+  if ((failed)); then
+    echo "Gateway is not serving correctly." >&2
+    exit 1
+  fi
+
+  echo "Gateway is serving over TLS and Cloud Armor allows this address."
+}
+
+main "$@"
