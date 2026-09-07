@@ -17,6 +17,13 @@ vars:
   TEMPLATE_DIR: coder-templates/kubernetes
   TEMPLATE_NAME: kubernetes
 
+  # Defaults of var.namespace and var.workspace_namespace in modules/k8s. Named
+  # here rather than read from tfvars because dev.tfvars does not set them --
+  # change them there and these follow by hand, as with the -n coder that the
+  # kubectl tasks below already carry.
+  NAMESPACE: coder
+  WORKSPACE_NAMESPACE: coder-workspaces
+
   # Tag of the workspace image mirrored into Artifact Registry. Pinned rather
   # than floating: the template pulls IfNotPresent, so a mutable tag would be
   # cached per node and different workspaces would silently run different
@@ -194,22 +201,50 @@ tasks:
     deps: ["validate"]
     cmd: terraform apply -var-file={{.TFVARS}} -target=module.monitoring {{.CLI_ARGS}}
 
+  # The phases between the two seams that actually need a human: DNS delegation
+  # after prereqs, and `task credentials` after gke. Nothing separates network,
+  # gke and monitoring, so they are one apply rather than three approvals.
+  #
+  # Targeting is cumulative, so module.prereqs comes along with the apply --
+  # which is exactly why delegation is checked first. Without it this task
+  # would create the zone and carry straight on past the one step in the whole
+  # sequence that is not Terraform's to do, and the omission would not surface
+  # until `task k8s` left a certificate in PROVISIONING with no useful error.
+  infra:
+    desc: "Phases 2-3 and 6: network, GKE and monitoring, then cluster credentials"
+    deps: ["validate"]
+    cmds:
+      # A gate, not a report -- it exits non-zero and stops the apply. Run as a
+      # command rather than as a `preconditions:` entry because Task suppresses
+      # a precondition's own output in favour of its `msg:`, and this script's
+      # output is the useful part: it prints the expected and resolved
+      # nameservers side by side, and distinguishes an undelegated zone from
+      # one that does not exist yet.
+      - task: delegation-check
+      - >-
+        terraform apply -var-file={{.TFVARS}}
+        -target=module.network
+        -target=module.gke
+        -target=module.monitoring
+        {{.CLI_ARGS}}
+      - task: credentials
+
   apply:
     desc: Apply the full graph, no targeting
     deps: ["validate"]
     cmd: terraform apply -var-file={{.TFVARS}} {{.CLI_ARGS}}
 
+  # Stops at the registrar step on a fresh domain, because `infra` will not
+  # start until the zone is delegated. That is the intended shape rather than a
+  # limitation: delegate, run `task all` again, and the earlier phases replay as
+  # no-ops. No delegation-check step of its own -- `infra` runs it first.
   all:
     desc: Run every phase in order
     cmds:
       - task: init
       - task: prereqs
-      - task: delegation-check
-      - task: network
-      - task: gke
-      - task: credentials
+      - task: infra
       - task: k8s
-      - task: monitoring
       - task: apply
 
   destroy:
@@ -242,6 +277,40 @@ tasks:
   ###
   # Operations
   ###
+  # A read-only summary, not a gate: every check runs even when an earlier one
+  # fails, because the first failure is usually explained by a later line.
+  # Delegation leads deliberately -- an undelegated zone presents as a stuck
+  # certificate rather than as a DNS fault, and it is the cheapest thing to
+  # rule out.
+  #
+  # The sections shell out to `task <name>` rather than using `- task:`
+  # references because ignore_error applies to a command and not to a task
+  # reference: a failing delegation-check would otherwise abort the run at the
+  # first heading, which is precisely the case this exists to report on.
+  status:
+    desc: Summarise deployment health -- DNS delegation, certificate, Gateway, pods, endpoint
+    cmds:
+      - cmd: echo "== DNS delegation =="
+        silent: true
+      - cmd: task delegation-check
+        ignore_error: true
+      - cmd: echo "== Certificate =="
+        silent: true
+      - cmd: task cert-status
+        ignore_error: true
+      - cmd: echo "== Gateway =="
+        silent: true
+      - cmd: task gateway-status
+        ignore_error: true
+      - cmd: echo "== Pods =="
+        silent: true
+      - cmd: ./scripts/pod-health.sh {{.NAMESPACE}} {{.WORKSPACE_NAMESPACE}}
+        ignore_error: true
+      - cmd: echo "== Public endpoint =="
+        silent: true
+      - cmd: task gateway-check
+        ignore_error: true
+
   apis:
     desc: Enable the bootstrap Google APIs. modules/prereqs enables the rest
     cmd: ./scripts/enable-apis.sh {{.PROJECT}}
@@ -249,6 +318,21 @@ tasks:
   apis-list:
     desc: Show which APIs are currently enabled on the project
     cmd: gcloud services list --enabled --project {{.PROJECT}} --format='value(config.name)' | sort
+
+  # The two credentials check-auth.sh reports on separately, refreshed
+  # together. They are genuinely distinct: gcloud's own account authenticates
+  # the CLI, application-default credentials are what Terraform and the
+  # provider read, and either can expire without the other. Both open a
+  # browser, so this is deliberately not a dependency of anything -- an
+  # interactive prompt inside `task all` would hang it.
+  gcp-auth:
+    desc: Re-authenticate gcloud and application-default credentials, then verify
+    cmds:
+      - gcloud auth login
+      - gcloud auth application-default login
+      - gcloud config set project {{.PROJECT}}
+      - gcloud auth application-default set-quota-project {{.PROJECT}}
+      - ./scripts/check-auth.sh {{.PROJECT}}
 
   credentials:
     desc: Fetch cluster credentials
@@ -258,9 +342,20 @@ tasks:
     desc: Print the nameservers to delegate at the registrar
     cmd: terraform output -json dns_zone_name_servers
 
+  # No {{.CLI_ARGS}} here, deliberately. CLI_ARGS is global and carries
+  # terraform flags, so `task all -- -auto-approve` would hand -auto-approve to
+  # a shell script. Use `task delegation-wait` for the polling form.
   delegation-check:
     desc: Verify the zone is delegated. Certificate issuance blocks until it is
     cmd: ./scripts/delegation-check.sh {{.DOMAIN}}
+
+  # The one to run straight after registering the nameservers, in a second
+  # window while `task infra` waits. Propagation is not instant, and a single
+  # check a few seconds after the registrar accepts the change is expected to
+  # fail without meaning anything.
+  delegation-wait:
+    desc: Poll for DNS delegation for five minutes. Certificate issuance blocks until it resolves
+    cmd: ./scripts/delegation-check.sh {{.DOMAIN}} --wait
 
   output:
     desc: Show Terraform outputs
@@ -375,6 +470,15 @@ tasks:
     vars:
       REGISTRY:
         sh: terraform output -raw artifact_registry_url
+    # The registry sets immutable_tags, so a second mirror of a tag already
+    # present fails at the push rather than no-opping. Skipping it is what lets
+    # coder:bootstrap be re-run. Bumping WORKSPACE_IMAGE_TAG changes the
+    # reference tested here, so a genuine bump still runs.
+    status:
+      - >-
+        gcloud artifacts docker images describe
+        {{.REGISTRY}}/{{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
+        --project {{.PROJECT}} >/dev/null 2>&1
     cmd: >-
       ./scripts/mirror-image.sh
       {{.WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
@@ -411,6 +515,22 @@ tasks:
       - task: coder:template:push
       - task: coder:template:push:gce
 
+  # The chain that turns an applied stack into a usable one. Deliberately
+  # outside `task all`: every step is a client of the public API and needs DNS,
+  # TLS and a healthy load balancer, none of which the infrastructure apply
+  # waits for. Run `task status` first if it fails.
+  #
+  # Re-runnable, which is the point -- admin-secrets refuses to add a second
+  # password version, coder:init probes /api/v2/users/first, the mirror skips a
+  # tag already present, and a template push is a new version by design.
+  coder:bootstrap:
+    desc: Create the owner account, mirror the workspace image and push the template
+    cmds:
+      - task: coder:admin-secrets
+      - task: coder:init
+      - task: workspace-image:mirror
+      - task: coder:template:push
+
   # --use-parameter-defaults is what makes this non-interactive, not --yes.
   # --yes only bypasses the final confirmation; every coder_parameter without an
   # explicit value still prompts, and an `option` block prompts with an
@@ -445,9 +565,17 @@ tasks:
   ###
   # Quality gates
   ###
+  # Skipped rather than fatal when pre-commit is absent. It is a commit gate,
+  # not a deployment dependency, and `task init` is on the path of `task all`:
+  # failing here would stop a deploy over tooling the deploy never uses.
   pre-commit-install:
-    desc: Install the git pre-commit hooks
-    cmd: pre-commit install
+    desc: Install the git pre-commit hooks. Skipped if pre-commit is not installed
+    cmd: |
+      if ! command -v pre-commit >/dev/null 2>&1; then
+        echo "  skip    pre-commit is not installed -- commit hooks not registered"
+        exit 0
+      fi
+      pre-commit install
 
   pre-commit:
     desc: Run all pre-commit hooks against every file

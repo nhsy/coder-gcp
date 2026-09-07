@@ -2,16 +2,44 @@
 #
 # Verify the CLIs this project depends on are installed.
 #
+# Required means "task all cannot complete without it", and nothing weaker.
+# Everything else is reported and not fatal, with the task that needs it named,
+# so a missing tool points at the thing it blocks rather than at a list.
+#
+# Two absences are easy to get the wrong way round:
+#
+#   kubectl and helm are NOT required. The kubernetes and helm providers
+#   authenticate with a google_client_config token rather than a kubeconfig
+#   (providers.tf), so `task all` never shells out to either binary.
+#   get-credentials.sh fetches credentials *for* kubectl using gcloud, which is
+#   not the same as needing kubectl to be installed.
+#
+#   dig IS required. delegation-check.sh resolves the zone's NS records with
+#   it, and `task infra` runs that check before its apply, so a missing dig
+#   stops `task all` in the middle rather than at the preflight.
+#
+# git and pre-commit are contributor tooling rather than deployment tooling:
+# they gate commits, not applies. `task init` skips hook installation when
+# pre-commit is absent rather than failing, so `task all` runs on a machine
+# that only has the deployment tools.
+#
 set -euo pipefail
 
-readonly REQUIRED_TOOLS=(terraform gcloud kubectl helm pre-commit git)
+readonly REQUIRED_TOOLS=(terraform gcloud dig)
 
-# Needed only for the coder: tasks -- owner bootstrap and template pushes --
-# which are separate deploys from the infrastructure apply. Reported, not fatal.
-readonly OPTIONAL_TOOLS=(coder docker)
+# tool:the task that needs it
+readonly OPTIONAL_TOOLS=(
+  "kubectl:task status, coder:logs, gateway-status"
+  "helm:task test:all"
+  "git:task pre-commit-install"
+  "pre-commit:task pre-commit-install and the commit hooks"
+  "shellcheck:task lint and the shellcheck commit hook"
+  "coder:task coder:bootstrap and the coder: tasks"
+  "docker:task workspace-image:mirror"
+)
 
 main() {
-  local missing=0 tool
+  local missing=0 tool entry reason
 
   for tool in "${REQUIRED_TOOLS[@]}"; do
     if command -v "${tool}" >/dev/null 2>&1; then
@@ -22,16 +50,19 @@ main() {
     fi
   done
 
-  for tool in "${OPTIONAL_TOOLS[@]}"; do
+  for entry in "${OPTIONAL_TOOLS[@]}"; do
+    tool="${entry%%:*}"
+    reason="${entry#*:}"
+
     if command -v "${tool}" >/dev/null 2>&1; then
       printf '  ok      %s\n' "${tool}"
     else
-      printf '  absent  %s (optional -- needed for task coder:template:push)\n' "${tool}"
+      printf '  absent  %s (optional -- needed for %s)\n' "${tool}" "${reason}"
     fi
   done
 
   if [[ "${missing}" -ne 0 ]]; then
-    echo "Install the missing tools and re-run." >&2
+    echo "Install the missing tools and re-run. task all needs all of them." >&2
     exit 1
   fi
 }

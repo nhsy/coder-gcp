@@ -32,7 +32,15 @@ repos:
     hooks:
       - id: gitleaks
 
-  - repo: https://github.com/koalaman/shellcheck-precommit
-    rev: v0.10.0
+  # The locally installed shellcheck rather than koalaman/shellcheck-precommit,
+  # which is a language: docker_image hook and so cannot lint a shell script
+  # without a running Docker daemon -- a hard dependency on Docker for every
+  # commit, in a repository where Docker is otherwise needed by one task.
+  # `task lint` calls the same binary, so the hook and the gate cannot diverge.
+  - repo: local
     hooks:
       - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]

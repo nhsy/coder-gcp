@@ -30,9 +30,13 @@ task gke     -- -replace='module.gke.google_container_node_pool.default["control
 task all     -- -auto-approve      # CLI_ARGS is global, so this reaches every phase
 ```
 
-Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task credentials`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task armor-check`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task armor-check`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
-The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
+`task status` is the first thing to run against a deployment that is misbehaving. It composes the individual checks into one screen — delegation, certificate, Gateway objects, the pods in both namespaces via `scripts/pod-health.sh`, and the public endpoint — and every section runs even when an earlier one fails, because the first failure is usually explained by a later line. It is a report, not a gate: it exits 0 regardless, so nothing can depend on it. `pod-health.sh` is the one part that judges rather than lists, and it treats Running-but-not-all-containers-ready as unhealthy — the case the `STATUS` column reads as fine.
+
+The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:bootstrap`, `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
+
+**`check-tools.sh` treats "required" as "`task all` cannot complete without it", and nothing weaker.** That makes the required set `terraform`, `gcloud` and `dig` — three tools. `git` and `pre-commit` are contributor tooling that gates commits rather than applies, so they are optional, and `task pre-commit-install` skips with a message instead of failing when `pre-commit` is absent: it sits on the path of `task all` via `task init`, and stopping a deploy over a commit hook would be the wrong trade. Two other entries are easy to get the wrong way round. `kubectl` and `helm` are *optional*: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary, and `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud` — which is not the same as needing `kubectl` installed. `dig` is *required*, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply, so a missing `dig` stops `task all` midway rather than at the preflight. Each optional tool names the task it blocks.
 
 ### Bootstrapping the owner account
 
@@ -41,6 +45,14 @@ The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:ad
 ```
 task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push
 ```
+
+**`task coder:bootstrap` is that chain in one task**, and it is re-runnable rather than
+once-only, which is the reason it can exist as a task at all. Three of the four steps were
+already idempotent; the mirror was not, because the registry sets `immutable_tags = true` and a
+second mirror of a live tag fails at the push. `workspace-image:mirror` therefore carries a
+`status:` guard that skips a tag already present in the registry. That loses nothing —
+re-mirroring onto a live tag is exactly what the immutable registry forbids — and bumping
+`WORKSPACE_IMAGE_TAG` changes the reference the guard tests, so a genuine bump still runs.
 
 `coder login` doubles as the first-user bootstrap when given the `CODER_FIRST_USER_*` environment, which is what `scripts/coder-init.sh` does. Two things make it safe to re-run: it probes `GET /api/v2/users/first` first (404 = unclaimed, 200 = already owned, anything else = a reachability fault worth reporting rather than a user worth creating), and `coder-admin-secrets.sh` refuses to add a second password version, since rotating the secret behind an existing account only puts the two out of step.
 
@@ -53,10 +65,22 @@ These tasks are deliberately outside `task all`: they depend on DNS, TLS and a h
 ## Applying: the phased sequence
 
 ```
-task init → prereqs → nameservers → (delegate at registrar) → network → gke → credentials → k8s → monitoring → apply
+task init → prereqs → nameservers → (delegate at registrar) → infra → k8s → apply
 ```
 
-`task all` runs it; `task destroy` tears down innermost-first.
+Only two seams in that sequence need a human, and they are what the phase boundaries are for: DNS delegation at the registrar after `prereqs`, and `task credentials` once the cluster exists. Nothing separates `network`, `gke` and `monitoring`, so **`task infra` is the three of them in one targeted apply followed by `task credentials`**. It runs `task delegation-check` as its first command and stops there if the zone is not delegated — targeting is cumulative, so without that gate `infra` would create the zone and carry straight on past the one step in the sequence that is not Terraform's to do, and the omission would not surface until `task k8s` left a certificate in `PROVISIONING`.
+
+The gate is a command rather than a `preconditions:` entry deliberately: Task suppresses a precondition's own output in favour of its `msg:`, and this script's output is the useful part — it prints expected and resolved nameservers side by side, and distinguishes an undelegated zone from one that does not exist yet.
+
+**`task all` runs that sequence** — `init → prereqs → infra → k8s → apply`. It carries no `delegation-check` step of its own, because `infra` runs it first. On a fresh domain `task all` therefore stops at the registrar step rather than completing: delegate the zone, run it again, and the earlier phases replay as no-ops. Two invocations, which is the shape the manual step forces on any single-command path.
+
+The individual phase tasks all remain, and running them one at a time is equivalent:
+
+```
+task init → prereqs → nameservers → (delegate) → network → gke → credentials → k8s → monitoring → apply
+```
+
+Reach for that when you want to stop between layers and look at something. `task destroy` tears down innermost-first, and is unchanged — it targets `monitoring`, `k8s` and `gke` in turn before an untargeted sweep, so it does not mirror `infra`.
 
 The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**.
 

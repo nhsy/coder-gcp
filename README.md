@@ -37,17 +37,35 @@ task                # list all tasks
 task init           # preflight, bootstrap APIs, hooks, terraform init
 task prereqs        # phase 1
 task nameservers    # delegate these at the registrar before continuing
-task network        # phase 2
-task gke            # phase 3
-task credentials
+task infra          # phases 2, 3 and 6, then cluster credentials
 task k8s            # phases 4-5
-task monitoring     # phase 6
 task apply          # full graph, untargeted
 ```
 
-`task all` runs the sequence. `task destroy` tears down innermost-first.
+Only two seams in that sequence need a human: delegating the zone at the registrar after
+`task prereqs`, and fetching cluster credentials after the GKE cluster exists. `task infra` is
+everything between them — `network`, `gke` and `monitoring` in one targeted apply, followed by
+`task credentials` — and it refuses to start until `task delegation-check` passes. The individual
+phase tasks remain, and running them one at a time is equivalent:
 
-That leaves the infrastructure up but the deployment unusable: Coder starts with no users at all, and `coder templates push` needs a session. Three more tasks finish the job:
+```bash
+task network        # phase 2
+task gke            # phase 3
+task credentials
+task monitoring     # phase 6
+```
+
+`task all` runs the whole sequence. On a fresh domain it stops at the registrar step, because
+`task infra` will not start until the zone is delegated — register the nameservers it printed and
+run it again, and the earlier phases replay as no-ops. `task destroy` tears down innermost-first.
+`task status` summarises the health of a running deployment in one screen — delegation,
+certificate, Gateway, the pods in both namespaces and the public endpoint — with every section
+reported even when an earlier one fails. `task gcp-auth` refreshes both sets of Google
+credentials when they expire.
+
+That leaves the infrastructure up but the deployment unusable: Coder starts with no users at all,
+and `coder templates push` needs a session. `task coder:bootstrap` finishes the job, running four
+tasks that are each re-runnable on their own:
 
 ```bash
 task coder:admin-secrets     # generate the owner password into Secret Manager
@@ -92,7 +110,9 @@ task nameservers        # the NS records to register
 task delegation-check   # compares expected against what actually resolves
 ```
 
-Do this after `task prereqs` and before `task k8s`.
+Do this after `task prereqs` and before `task infra`, which runs the same check as its first step
+and stops rather than building a cluster whose certificate cannot be issued. `task status` reports
+it too, as its first section.
 
 ### Edition drives the coderd replica count
 
@@ -116,7 +136,9 @@ Targeted applies also write only the outputs reachable from the targeted module,
 
 ## Requirements
 
-Terraform >= 1.9, `gcloud` with application-default credentials, `kubectl`, `helm`, [Task](https://taskfile.dev), `pre-commit`, `gitleaks` and `shellcheck` for the quality gates. `task deps` checks all of these.
+`task all` needs Terraform >= 1.9, `gcloud` with application-default credentials, `dig` and [Task](https://taskfile.dev) itself — and nothing else. `task deps` checks exactly that set and fails on any of them.
+
+Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the operational tasks, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `gitleaks` and `shellcheck` by `task lint`. `task init` skips hook installation when `pre-commit` is absent rather than failing, so a deploy never stops over tooling it does not use.
 
 [Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 
