@@ -44,7 +44,14 @@ Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `t
 
 The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:bootstrap`, `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
 
-**`check-tools.sh` treats "required" as "`task all` cannot complete without it", and nothing weaker.** That makes the required set `terraform`, `gcloud` and `dig` — three tools. `git` and `pre-commit` are contributor tooling that gates commits rather than applies, so they are optional, and `task pre-commit-install` skips with a message instead of failing when `pre-commit` is absent: it sits on the path of `task all` via `task init`, and stopping a deploy over a commit hook would be the wrong trade. Two other entries are easy to get the wrong way round. `kubectl` and `helm` are *optional*: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary, and `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud` — which is not the same as needing `kubectl` installed. `dig` is *required*, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply, so a missing `dig` stops `task all` midway rather than at the preflight. Each optional tool names the task it blocks. **`docker` is checked twice, and the second check is the one that matters**: `command -v docker` proves only that the client binary exists, and the client is a separate program from the daemon every mirror command actually talks to. A stopped Docker Desktop passes the presence test and then fails at the first `docker buildx` call, several steps into `coder:bootstrap`. So `check-tools.sh` also runs `docker info` and warns — non-fatally, because nothing in `task all` needs Docker and the daemon can be started later; `coder:bootstrap`'s precondition is where a stopped daemon has to stop something.
+**`check-tools.sh` treats "required" as "`task all` cannot complete without it", and nothing weaker.**
+That makes the required set three tools — `terraform`, `gcloud`, `dig`. Everything else is reported
+as absent and names the task it blocks. Four entries repay a second look:
+
+- **`dig` is required**, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply — so a missing `dig` stops `task all` midway rather than at the preflight.
+- **`kubectl` and `helm` are not.** The `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary. `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud`, which is not the same as needing `kubectl` installed.
+- **`git` and `pre-commit` gate commits, not applies**, so they are optional and `task pre-commit-install` skips with a message rather than failing. It sits on the path of `task all` via `task init`, and stopping a deploy over a commit hook would be the wrong trade.
+- **`docker` is checked twice, and the second check is the one that matters.** `command -v docker` proves only that the client binary exists, and the client is a separate program from the daemon every mirror command talks to — so a stopped Docker Desktop passes the presence test and then fails at the first `docker buildx` call. `check-tools.sh` therefore also runs `docker info` and warns, non-fatally; `coder:bootstrap`'s precondition is where a stopped daemon actually has to stop something.
 
 ### Bootstrapping the owner account
 
@@ -103,7 +110,7 @@ The gate is a command rather than a `preconditions:` entry deliberately: Task su
 
 **`pod-wait` and `armor-wait` close the sequence, and neither is Terraform reaching a desired state.** `pod-wait` blocks until every pod matching `app.kubernetes.io/name=coder` is Ready. It is there for the error message rather than for the wait: `helm_release.coder` leaves `wait` at its default of true, so a clean apply has already waited for exactly this and the check passes at once. What it catches is the paths that do not go through a fresh apply — a pod rescheduled after the apply returned, or a re-run of `task all` over an existing deployment. Without it, a coderd that is not serving reaches `armor-check` as a 502 through the load balancer and is reported as *"the load balancer or Coder itself may be unhealthy"*, on a task whose name says Cloud Armor; `pod-wait` names the pod instead. It waits on `coderd` alone deliberately — PostgreSQL is a `helm_release` with `atomic = true`, so Terraform has already waited for it, and coderd cannot become Ready without it in any case.
 
-**`armor-wait` is then the genuinely last step, for the mirror-image reason.** Every apply above returns as soon as the API accepts the change, but the NAT hairpin only works once Cloud Armor has propagated to the edge, the load balancer is serving and the certificate has issued — none of which the apply waits for, and all of which a workspace agent needs. **It is a gate, and on a first build it will frequently end `task all` red over a green apply**: Certificate Manager takes 15–30 minutes to issue, and the five-minute window is deliberately not stretched to cover that — a wait long enough to always pass would be long enough to hide a genuine allowlist fault. Re-run `task armor-check` to tell the two apart: `000` is a certificate still coming, `403` is an allowlist that is genuinely wrong.
+**`armor-wait` is then the genuinely last step, for the mirror-image reason.** Every apply above returns as soon as the API accepts the change, but the NAT hairpin only works once Cloud Armor has propagated to the edge, the load balancer is serving and the certificate has issued — none of which the apply waits for, and all of which a workspace agent needs. **It is a gate, and on a first build it will frequently end `task all` red over a green apply**: Certificate Manager issuance runs to 15–30 minutes here and Google documents up to a few hours, and the five-minute window is deliberately not stretched to cover that — a wait long enough to always pass would be long enough to hide a genuine allowlist fault. Re-run `task armor-check` to tell the two apart: `000` is a certificate still coming, `403` is an allowlist that is genuinely wrong.
 
 The individual phase tasks all remain, and running them one at a time is equivalent:
 
@@ -119,13 +126,9 @@ What `destroy:lite` does *not* keep is anything in the cluster: the Coder databa
 
 **Both carry `-auto-approve` on every command and one `prompt:` in front.** One decision for one teardown, rather than four approvals for the same one — see the `--yes` note above for how to skip it. `deletion_protection` on the cluster blocks the `module.gke` step of either task until it is flipped in the tfvars.
 
-The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**.
+`modules/k8s` carries its own `var.create` gate, which every resource honours via `count = var.create ? 1 : 0`. It is **not wired to anything**: `k8s.tf` leaves it at its default of true, and the phased tasks no longer pass `-var create_k8s=false`, because targeting already does the job. Keep the convention when adding resources — the gate is only useful as an escape hatch if it is complete.
 
-`-target=module.<name>` is the whole mechanism. Targeting is cumulative — each module consumes the previous one's outputs, so `-target=module.gke` implicitly includes `prereqs` and `network` — and it leaves `module.k8s` outside the graph entirely, so neither provider is ever configured during the pre-cluster phases.
-
-`modules/k8s` also carries its own `var.create` gate, which every resource honours via `count = var.create ? 1 : 0`. It is **not wired to anything**: `k8s.tf` leaves it at its default of true, and the phased tasks no longer pass `-var create_k8s=false`, because targeting already does the job. Keep the convention when adding resources — the gate is only useful as an escape hatch if it is complete.
-
-Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. That is expected here, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
+Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. Expected, not a fault — and `task apply` on the untargeted graph is how you check: a clean no-op there confirms the phases produced the same state the full graph would.
 
 Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run. **The operational tasks therefore take the domain and project from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone; scripts under `scripts/` take them as arguments for the same reason.
 
@@ -244,22 +247,19 @@ one needs the Kubernetes API. Left at its default, every container carries a mou
 — the same class of hole the NetworkPolicy blackholing `169.254.169.254` closes for the node metadata
 server.
 
-**The workspace image is a required variable holding a pinned tag, pulled `IfNotPresent`.** `Always`
-re-pulls on every start, and those pulls leave through Cloud NAT — so the whole cluster presents one
-source address to Docker Hub and shares its anonymous allowance of 100 pulls per six hours, the same
-shared-address problem the Cloud Armor rate limit ran into. `task workspace-image:mirror` copies the
-image into the Artifact Registry that `modules/prereqs` has always created for it, and
-`task coder:template:push` passes the result. **The mirror is a registry-to-registry
-`docker buildx imagetools` copy of an explicitly resolved `linux/amd64` digest, and never a
-`docker pull --platform` round-trip through the local image store.** On an arm64 workstation the
-obvious form is silently wrong: a tag already present locally short-circuits the pull with "Image is
-up to date", `--platform` is ignored, and the arm64 image is pushed with an exit status of 0. It
-surfaces much later as `CrashLoopBackOff` with `exec format error` on a node. The script asserts the
-pushed manifest digest matches the one it selected, because the architecture of a single-platform
-manifest lives in its config blob where an `inspect` will not show it. `var.image` has **no default** and rejects `:latest`,
-because `IfNotPresent` turns a rolling tag into per-node caching: two workspaces on the same template
-version would run whatever image their node happened to have. The registry sets
-`immutable_tags = true` so that re-mirroring onto a live tag fails rather than causing that quietly.
+**The workspace image is a required variable holding a pinned tag, pulled `IfNotPresent`,** mirrored
+into this deployment's Artifact Registry by `task workspace-image:mirror` and passed to the template
+by `task coder:template:push`. `var.image` has no default and rejects `:latest`. The reasoning —
+Docker Hub's shared anonymous pull allowance behind one NAT address, and why `IfNotPresent` demands a
+pinned tag — is [Image provenance](docs/ARCHITECTURE.md#image-provenance).
+
+**Mirror with `docker buildx imagetools`, never a `docker pull --platform` round-trip.** This is the
+one part worth restating: on an arm64 workstation the obvious form is *silently* wrong. A tag already
+in the local image store short-circuits the pull with "Image is up to date", `--platform` is ignored,
+and an arm64 image is pushed with exit status 0 — surfacing much later as `CrashLoopBackOff` with
+`exec format error` on a node. `mirror-image.sh` resolves an explicit `linux/amd64` digest and
+asserts the pushed manifest matches it, because a single-platform manifest keeps its architecture in
+the config blob where `inspect` will not show it.
 
 **`task coder:create` needs `--use-parameter-defaults`, not `--yes`.** `--yes` bypasses only the final
 confirmation; a `coder_parameter` left unset still prompts, and one with `option` blocks prompts with
@@ -290,11 +290,15 @@ looked comfortably idle while being throttled. The evidence is `cpu.stat` in the
 
 ### The Cloud SQL seam
 
-`coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. Migrating means changing `modules/k8s/postgres.tf` and that secret's value — `coder.tf` is untouched. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch. The in-cluster database is the single-zone component of the deployment: its PVC pins it to a zone regardless of how the control pool spreads.
+`coderd` reads its connection URL from the `coder-db-url` secret and does not care where the database lives, so a migration touches `modules/k8s/postgres.tf` and that secret only — never `coder.tf`. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch. See [§7](docs/ARCHITECTURE.md#7-data-layer).
 
 ### Ingress and TLS
 
-Gateway API (not Ingress), fronted by Cloud Armor, with Certificate Manager for TLS. The operator's public IP is discovered at plan time via `data.http.management_ip` and allowlisted on both the GKE control plane and the Cloud Armor policy, alongside the static NAT addresses — **the NAT IPs are load-bearing**, because in-cluster traffic reaching the public Coder URL hairpins out through them. `task armor-check` proves that path from inside the cluster (expect 200, not 403), and `task armor-wait` is the same probe polled for five minutes — the one to run straight after an apply that touched Cloud Armor or the Gateway, since a policy change takes minutes to reach every edge and a single check moments after terraform returns is expected to 403 or 000 without meaning anything. It retries only the probe: an unreachable cluster or a missing `coder` namespace fails immediately, because no amount of waiting creates one. **`gateway-check` reports two resolvers side by side, and the second is not another `dig`.** `dig` queries a nameserver directly and bypasses the operating system's stub resolver and its cache, so a name can `dig` cleanly and still fail in `curl` — which is what makes the single-resolver form actively misleading: it lists the name as resolving and the probe then says it cannot be resolved, which reads as a Gateway fault. The `this machine` column goes through the stub resolver (`dscacheutil`, or `getent ahostsv4`), so it answers the question `curl` actually asks. A public answer with no local one is a stale local cache, and the script says so rather than leaving you with *"could not resolve the host"*. `task gateway-check` is the outside-in counterpart, proving public DNS, TLS and the management-IP allowlist from your machine.
+Gateway API (not Ingress), fronted by Cloud Armor, with Certificate Manager for TLS. The operator's public IP is discovered at plan time via `data.http.management_ip` and allowlisted on both the GKE control plane and the Cloud Armor policy, alongside the static NAT addresses — **the NAT IPs are load-bearing**, because in-cluster traffic reaching the public Coder URL hairpins out through them.
+
+`task armor-check` proves that path from inside the cluster (expect 200, not 403), and `task armor-wait` is the same probe polled for five minutes — the one to run straight after an apply that touched Cloud Armor or the Gateway, since a policy change takes minutes to reach every edge and a check moments after terraform returns is expected to 403 or 000 without meaning anything. It retries only the probe: an unreachable cluster or a missing `coder` namespace fails immediately, because no amount of waiting creates one.
+
+`task gateway-check` is the outside-in counterpart, proving public DNS, TLS and the management-IP allowlist from your machine. **It reports two resolvers side by side, and the second is not another `dig`** — `dig` bypasses the operating system's stub resolver and its cache, so a name can `dig` cleanly and still fail in `curl`. Reporting only the public one makes the output contradict itself, listing a name as resolving and then failing to resolve it, which reads as a Gateway fault. A public answer with no local one is named as a stale local cache, with the flush command, rather than left as `curl`'s generic "could not resolve the host". See [§3](docs/ARCHITECTURE.md#static-nat-addresses-are-load-bearing) for the mechanism.
 
 **The Cloud Armor rule allows, it does not throttle.** A 100 req/min `enforce_on_key = "IP"` limit used to sit on the allowlist rule and was removed: the NAT hairpin means the whole cluster shares one source address, so a per-IP threshold is a whole-cluster threshold that ordinary use crosses. It surfaced as 429s and as `coder templates push` failing with an empty error after a successful plan. Any future limit needs a key that distinguishes callers.
 
@@ -316,14 +320,14 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 
 ## Gotchas
 
-- **`gcloud` applies `--limit` *before* `--filter`.** So `--filter=... --limit=1` does not mean "the first match" — it keeps whichever resource sorts first in the project and then filters that single candidate, yielding nothing whenever the wanted one is not already first. This cost real time in `coder-init.sh`: `coder-admin-email-*` sorts ahead of `coder-admin-password-*`, so the password lookup reported the secret absent while it sat in plain sight, and it fails *silently* — an empty result is indistinguishable from a genuine miss. Match first and take the head afterwards; the secret-discovery helpers in `coder-init.sh` and `coder-admin-secrets.sh` both do, and neither carries a `--limit`.
+- **Do not combine `--limit` with `--filter` on a `gcloud ... list`.** Observed behaviour is that `--limit=N` truncates the fetch to N items and the filter is applied to those, so the result is empty whenever the wanted item is not already within the first N. This cost real time in `coder-init.sh`: `coder-admin-email-*` precedes `coder-admin-password-*`, so `--filter=<password> --limit=1` returned nothing while the secret sat in plain sight, and it fails *silently* — an empty result is indistinguishable from a genuine miss. Reproduce it with `--limit=1` (empty), `--limit=2` (found), no `--limit` (found). Note this **contradicts** the documented flag order, which is `--flatten, --sort-by, --filter, --limit` and implies "the first N matches"; do not rely on the documented order here. Match first and take the head afterwards, as the secret-discovery helpers in `coder-init.sh` and `coder-admin-secrets.sh` do.
 
-- **DNS delegation is a manual, blocking step.** `modules/prereqs` creates the zone, but it is authoritative for nothing until its nameservers are registered at the registrar. Certificate Manager cannot validate its DNS authorization until delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error. Run `task nameservers` then `task delegation-check` after `task prereqs`, before `task k8s`. `task delegation-wait` is the same check polled for five minutes, which is what you want immediately after registering the nameservers — propagation is not instant, and a first failure usually means it has not propagated yet. It retries only the delegation: a missing managed zone fails straight away, because no amount of waiting creates one.
-- **Bitnami images must be pinned to `bitnamilegacy/`.** Since August 2025 the primary Bitnami catalogue publishes only a rolling `latest` tag for free use. The charts' own default image tags no longer exist on Docker Hub, so any values typo that drops an `image:` override surfaces as `ImagePullBackOff` on a tag that looks correct.
-- **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them. State deletion lives behind `task clean:state`, which prompts and refuses while state still manages resources. `task destroy` is what you actually want.
+- **DNS delegation is a manual, blocking step**, and the most likely place for a build to stall — the certificate sits in `PROVISIONING` with no useful error until it resolves. `task delegation-wait` after `task prereqs`; see the phased sequence above.
+- **Bitnami images must be pinned to `bitnamilegacy/`** ([§7](docs/ARCHITECTURE.md#7-data-layer)). A values typo that drops an `image:` override surfaces as `ImagePullBackOff` on a tag that looks correct, because the chart's own default tag no longer exists.
+- **`task clean` deliberately leaves Terraform state alone.** With no remote backend, `terraform.tfstate` is the only record of what exists in GCP. State deletion lives behind `task clean:state`; `task destroy` is what you actually want.
 - **Chart keys that look right but are silently ignored**: `serviceAccount.create: false` (use `disableCreate: true`, or the chart renders a colliding `ServiceAccount`) and `coder.podDisruptionBudget` (there is deliberately no PDB; adding one needs a separate `kubernetes_pod_disruption_budget_v1`).
 - Every Kubernetes resource uses the `_v1` suffix — unversioned names are deprecated in kubernetes provider 3.0.
-- Two data sources in `modules/prereqs` read through APIs the same module enables, so they carry explicit `depends_on` to defer the read to apply time. Without it the first plan against a fresh project fails with `SERVICE_DISABLED`.
+- Two data sources in `modules/prereqs` read through APIs the same module enables, so they carry explicit `depends_on` — without it the first plan against a fresh project fails with `SERVICE_DISABLED`.
 
 ## Conventions
 

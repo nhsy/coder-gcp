@@ -2,7 +2,7 @@
 
 As-built description of the Coder on GKE deployment in this repository.
 
-This documents what the Terraform actually creates. It derives from a target-state design sized for 1,000 users; where the two differ, this document is authoritative for the code, and [Divergences from the reference architecture](#divergences-from-the-reference-architecture) explains why.
+This documents what the Terraform actually creates. It derives from a target-state design sized for 1,000 users; where the two differ, this document is authoritative for the code, and [Divergences from the reference architecture](#12-divergences-from-the-reference-architecture) explains why.
 
 ---
 
@@ -94,11 +94,11 @@ Omitting the NAT addresses produces a deployment that is reachable from a browse
 
 `local.management_ip` comes from `data.http.management_ip` unless `management_ip_override` is set. It is re-read on every plan, so changing networks produces a diff in both allowlists and revokes your own control plane access until the next apply.
 
-Each half of that path has its own check, and they are only useful as a pair. `task armor-check` curls the public Coder URL from a pod inside the cluster, so it exercises the NAT hairpin. `task gateway-check` curls the apex and a wildcard label from the operator's machine, so it exercises `local.management_ip` — and, incidentally, public resolution and the served certificate chain. It reports public and local resolution as two columns, because they answer different questions: `dig` against a public resolver says whether the records exist, while the operating system's stub resolver says whether `curl` will find them, and a resolver that SERVFAILed while the records were being created keeps serving that failure locally long after the public answer is correct. One passing while the other fails localises the gap to a single allowlist entry.
+Each half of that path has its own check, and they are only useful as a pair. `task armor-check` curls the public Coder URL from a pod inside the cluster, so it exercises the NAT hairpin. `task gateway-check` curls the apex and a wildcard label from the operator's machine, so it exercises `local.management_ip` — and, incidentally, public resolution and the served certificate chain. It reports public and local resolution as two columns, because they answer different questions: `dig` against a public resolver says whether the records exist, while the operating system's stub resolver — `dscacheutil` on macOS, `getent ahostsv4` elsewhere — says whether `curl` will find them, and a resolver that SERVFAILed while the records were being created keeps serving that failure locally long after the public answer is correct. Between the two checks, one passing while the other fails localises the gap to a single allowlist entry.
 
 Both halves are subject to propagation delay: a Cloud Armor policy change takes minutes to reach every edge, so a 403 — or a 000, when the load balancer or its certificate is not up yet — moments after the apply that caused it is a state rather than a fault. `task armor-wait` is `armor-check` polled for five minutes for that case. It retries only the probe; an unreachable cluster fails immediately, since waiting does not create one.
 
-It is also the last step of `task all`, which makes the whole sequence end on the path a workspace agent uses rather than on the last API call Terraform makes. `task pod-wait` runs immediately before it, so that a control plane which is not serving fails by name rather than as a 502 attributed to Cloud Armor. Five minutes is well short of the 15–30 minutes Certificate Manager can take to issue on a first build (see §11), and deliberately so: a wait long enough to always pass would be long enough to hide a genuine denial. A red line there on a cold start is not the same as a failed apply — the distinction is `000`, still coming, against `403`, genuinely denied.
+It is also the last step of `task all`, which makes the whole sequence end on the path a workspace agent uses rather than on the last API call Terraform makes. `task pod-wait` runs immediately before it, so that a control plane which is not serving fails by name rather than as a 502 attributed to Cloud Armor. Five minutes is well short of issuance on a first build — 15–30 minutes is typical here, and Google documents anything from several minutes to a few hours — and deliberately so: a wait long enough to always pass would be long enough to hide a genuine denial. A red line there on a cold start is not the same as a failed apply — the distinction is `000`, still coming, against `403`, genuinely denied.
 
 ### Firewall and policy
 
@@ -118,7 +118,7 @@ Gateway API rather than the classic Ingress controller, using `gatewayClassName:
 | `HealthCheckPolicy` | HTTP `/healthz` on 8080 |
 | `PodMonitoring` | Google Managed Prometheus scrape of `:2112` |
 
-The backend timeout is the setting most likely to be overlooked. The Google load balancer defaults to 30 seconds, which severs web terminals, IDE tunnels and agent connections — all long-lived websockets.
+The backend timeout is the setting most likely to be overlooked, though the mechanism is narrower than it looks. On a *global* external ALB `timeoutSec` does not govern an **active** websocket at all — those are capped at 24 hours whatever it is set to. What the 30-second default closes is an **idle** one, which is exactly what a web terminal or an IDE tunnel becomes the moment its user stops typing. `timeoutSec: 86400` therefore buys idle tolerance rather than raising a ceiling on active connections, and it sits at the 24 hours Google advises not exceeding for this load balancer type.
 
 `externalTrafficPolicy` is not used to preserve client IPs; instead `coderd` trusts `X-Forwarded-For` from the Google proxy ranges (`130.211.0.0/22`, `35.191.0.0/16`), so the audit log records real client addresses.
 
@@ -167,7 +167,7 @@ Both pools come from one `google_container_node_pool` resource driven by `for_ea
 
 | Pool | Machine | Nodes | Taint / label |
 |---|---|---|---|
-| `control` | `e2-standard-4` | static, 1 per zone (3 total) | `workload=control:NoSchedule` · `coder.com/pool=control` |
+| `control` | `e2-standard-4` | static, 1 per zone (3 total) | **no taint** · `coder.com/pool=control` |
 | `workspaces` | `e2-standard-4` | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace` |
 
 Two constraints are enforced by variable validation, because the provider-level errors are opaque:
@@ -176,6 +176,8 @@ Two constraints are enforced by variable validation, because the provider-level 
 - `max_count` required alongside `min_count`
 
 **The control pool must not autoscale.** Autoscaler scale-down of a `coderd` replica drops the long-lived websockets it holds open to every connected client and agent.
+
+**The control pool must also stay untainted**, which is why the table above shows a label and no taint. Placement onto it is by the `coder.com/pool` nodeSelector alone. GKE's managed addons — `kube-dns`, `metrics-server`, `konnectivity-agent`, `l7-default-backend`, `event-exporter`, `gmp-operator` — tolerate only `CriticalAddonsOnly` and `components.gke.io/gke-managed-components`, and `remove_default_node_pool = true` has already deleted the one untainted pool they would otherwise land on. Tainting every declared pool therefore leaves every addon `Pending` cluster-wide while DaemonSets carry on normally — a failure that presents as a scheduling puzzle and is really a taint problem.
 
 **Node counts are per zone, for static and autoscaling pools alike.** On a regional cluster `node_count = 1` produces three nodes, and `min_count`/`max_count` map to the provider's `min_node_count`/`max_node_count`, which the API defines *per zone*. So `max_count = 2` on a three-zone pool is a ceiling of six nodes, not two.
 
@@ -516,7 +518,7 @@ Counts are per zone, as everywhere else here, so a count of 1 restores three nod
 
 Persistent volumes and the database survive a stop; running workspaces do not. Overnight and at weekends this saves roughly two thirds of the ~$150 node line, but the ~$75 control plane fee continues while the cluster exists, as do disks and reserved addresses.
 
-Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning takes 15–30 minutes each morning before Coder is reachable again. `task destroy:lite` does not change that — it keeps the DNS zone and its delegation, but the certificate lives in `modules/k8s` and is destroyed with the rest. What it saves is the registrar step, not the morning wait.
+Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning has taken 15–30 minutes each morning here before Coder is reachable again, and Google documents a range extending to a few hours. `task destroy:lite` does not change that — it keeps the DNS zone and its delegation, but the certificate lives in `modules/k8s` and is destroyed with the rest. What it saves is the registrar step, not the morning wait.
 
 Pinning the workspace pool to one zone makes its limits literal: `min_count = 1` / `max_count = 3` is one node to three, roughly $100/month idle rising to $300 saturated. Were the pool still spread across three zones those same numbers would mean three nodes to nine — the trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
 

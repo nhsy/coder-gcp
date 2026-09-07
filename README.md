@@ -64,13 +64,16 @@ point the cluster exists, so the untargeted `task apply` covers `module.k8s` alo
 
 Its last two steps are waits rather than applies. `task pod-wait` blocks until the coderd pods are
 Ready — mostly a formality, since the Helm release already waited, but it means a control plane
-that is down is named as such instead of surfacing as a strange HTTP status in the next step. Then
-`task armor-wait` holds for five minutes until the NAT hairpin returns 200. The applies above finish when the API accepts them, but the path every workspace agent
-actually uses needs Cloud Armor propagated to the edge, the load balancer serving and the
-certificate issued — none of which the apply waits for. **On a first build this step will often go
-red over a perfectly good apply**, because Certificate Manager can take 15–30 minutes to issue.
-Re-run `task armor-check` before reading it as a failure: a 000 means the certificate is still
-coming, a 403 means the allowlist is genuinely wrong.
+that is down is named as such instead of surfacing as a strange HTTP status in the next step.
+
+`task armor-wait` then holds for five minutes until the NAT hairpin returns 200 — the path every
+workspace agent uses, which needs Cloud Armor propagated to the edge, the load balancer serving
+and the certificate issued. The applies above finish when the API accepts them and wait for none
+of that. **On a first build this step will often go red over a perfectly good apply**, because
+Certificate Manager issuance runs to 15–30 minutes here, and Google documents up to a few
+hours. Re-run `task armor-check` before reading it
+as a failure: a 000 means the certificate is still coming, a 403 means the allowlist is genuinely
+wrong.
 
 `task destroy` tears down innermost-first; `task destroy:lite` is the same teardown stopped short
 of `prereqs`, so the zone stays delegated and the rebuild is `task infra → k8s → apply` with no
@@ -148,7 +151,7 @@ immediately.
 
 `coder_edition` in `environments/dev.tfvars` is `community` or `premium`, validated to reject anything else, and the replica count follows from it — **one for community, three for premium**, the latter being Coder's validated-architecture floor.
 
-Extra `coderd` replicas only buy availability if they can coordinate, and that coordination is a licensed feature. On the AGPL build the extra replicas are cost and a scheduling constraint without the high availability they imply. Licensing the deployment is therefore a one-word change:
+Extra replicas only buy availability if they can coordinate, and that coordination is licensed — see [§5](docs/ARCHITECTURE.md#scheduling). Licensing the deployment is a one-word change:
 
 ```hcl
 coder_edition = "premium"
@@ -158,11 +161,9 @@ coder_edition = "premium"
 
 ### Phased applies use `-target`
 
-Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists. Targeting is sufficient on its own: `module.k8s` is outside the graph for the pre-cluster phases, so neither provider is configured and no in-cluster resource is evaluated.
+Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists — see [§11](docs/ARCHITECTURE.md#11-phased-apply) for the mechanism.
 
-Terraform prints a *"resource targeting is for exceptional circumstances"* warning on each of these. That is expected, not a fault. `task apply` runs the untargeted graph and is the correctness-preserving path once the stack is up — a clean no-op there confirms the phased sequence produced the same state.
-
-Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run.
+Two consequences to expect. Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phase; that is expected here, not a fault, and `task apply` on the untargeted graph is the check — a clean no-op confirms the phases produced the same state. And a targeted apply writes only the outputs reachable from its module, so most `terraform output` values are absent until `task apply` has run.
 
 ## Requirements
 
@@ -174,7 +175,7 @@ Everything else is contributor tooling, reported as absent rather than fatal and
 
 The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap, template pushes and workspace creation. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
 
-Docker is optional on the same terms, and needed only by `task workspace-image:mirror`. The mirror is a registry-to-registry copy, so Docker is used for `buildx imagetools` and its credential helper rather than to build or store anything locally.
+Docker is optional on the same terms. `task workspace-image:mirror` is the one task that uses it — a registry-to-registry copy, so Docker provides `buildx imagetools` and its credential helper rather than building or storing anything locally — but `task coder:bootstrap` checks for a running daemon as a precondition, before the mirror step it wraps. That check passes when the image is already mirrored, since the mirror is skipped then and Docker is not needed. `task deps` warns separately when the client is installed but the daemon is not running.
 
 ### Provider versions
 
