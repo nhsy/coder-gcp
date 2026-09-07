@@ -119,7 +119,7 @@ digraph coder_on_gke {
 
         postgres [fillcolor = "#E8F5EA" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/sts.png"/></TD>
-          <TD ALIGN="LEFT" BALIGN="LEFT"><B>PostgreSQL</B><BR/><FONT POINT-SIZE="8.5">Helm release + PVC<BR/>seam: database_mode = cloudsql</FONT></TD></TR></TABLE>>]
+          <TD ALIGN="LEFT" BALIGN="LEFT"><B>PostgreSQL</B><BR/><FONT POINT-SIZE="8.5">Helm release + PVC<BR/>seam: database_mode = in-cluster</FONT></TD></TR></TABLE>>]
       }
 
       subgraph cluster_ns_ws {
