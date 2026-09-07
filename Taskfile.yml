@@ -247,13 +247,52 @@ tasks:
       - task: k8s
       - task: apply
 
+  ###
+  # Teardown.
+  #
+  # Both tasks are the same shape and differ only in their last command: an
+  # untargeted sweep, which takes prereqs with it, versus -target=module.network,
+  # which does not.
+  #
+  # -auto-approve is unconditional here and a single `prompt:` stands in for the
+  # four "Do you really want to destroy" approvals it removes -- one decision for
+  # one teardown, rather than four for the same one. `--yes` skips a Task prompt
+  # and is a Task flag, so unlike every other flag in this file it goes BEFORE
+  # the task name: `task --yes destroy`, not `task destroy -- --yes`. CLI_ARGS
+  # still comes last, so `task destroy -- -refresh=false` works as before.
+  #
+  # `deletion_protection` on the cluster (gke.tf) blocks the module.gke step of
+  # either task until it is flipped in the tfvars.
+  ###
   destroy:
     desc: Destroy everything, innermost layer first
+    prompt: This destroys everything, including the DNS zone. Its nameservers change, so the zone must be delegated at the registrar again before a rebuild can issue a certificate. Continue?
     cmds:
-      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.k8s {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.gke {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -auto-approve {{.CLI_ARGS}}
+
+  # Everything except prereqs. The last command targets module.network rather
+  # than sweeping untargeted: targeting in a destroy plan reaches the target's
+  # dependents, never its dependencies, so prereqs survives. That is the whole
+  # difference from `task destroy`, and it is worth a second task because the
+  # zone's nameservers survive with it -- the rebuild is `task infra -> k8s ->
+  # apply` with no registrar step, which is the one part of the sequence that is
+  # not Terraform's to do.
+  #
+  # The Coder database, its users and every workspace go with the cluster.
+  # prereqs keeps the owner identity secrets, so `task coder:bootstrap` re-seeds
+  # the account afterwards -- and because coder-admin-secrets.sh refuses to add a
+  # second password version, the existing password is reused rather than rotated.
+  destroy:lite:
+    desc: Destroy everything except prereqs, so the delegated zone survives
+    prompt: This destroys the cluster, its workloads and the VPC. The Coder database, its users and every workspace go with it. prereqs survives, so the zone stays delegated. Continue?
+    cmds:
+      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.network -auto-approve {{.CLI_ARGS}}
 
   ###
   # Out-of-hours shutdown

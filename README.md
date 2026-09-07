@@ -57,7 +57,10 @@ task monitoring     # phase 6
 
 `task all` runs the whole sequence. On a fresh domain it stops at the registrar step, because
 `task infra` will not start until the zone is delegated — register the nameservers it printed and
-run it again, and the earlier phases replay as no-ops. `task destroy` tears down innermost-first.
+run it again, and the earlier phases replay as no-ops. `task destroy` tears down innermost-first;
+`task destroy:lite` is the same teardown stopped short of `prereqs`, so the zone stays delegated
+and the rebuild is `task infra → k8s → apply` with no registrar step. Both confirm once, then run
+unattended.
 `task status` summarises the health of a running deployment in one screen — delegation,
 certificate, Gateway, the pods in both namespaces and the public endpoint — with every section
 reported even when an earlier one fails. `task gcp-auth` refreshes both sets of Google
@@ -92,6 +95,11 @@ task apply   -- -auto-approve -refresh=false
 task gke     -- -replace='module.gke.google_container_node_pool.default["control"]'
 task all     -- -auto-approve      # reaches every phase
 ```
+
+The exception is `--yes`, which skips the confirmation on `destroy`, `destroy:lite`, `clean:state`
+and `coder:delete`. It is a Task flag rather than a Terraform one, so it goes *before* the task
+name — `task --yes destroy` — and without it those tasks cancel outright when stdin is not a
+terminal, rather than running unattended.
 
 `task init` is idempotent. It checks the required CLIs and credentials, enables the three bootstrap APIs Terraform cannot enable for itself, installs the pre-commit hooks, and runs `terraform init`. Every other API is owned by `modules/prereqs`.
 

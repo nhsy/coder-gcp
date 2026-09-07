@@ -512,7 +512,7 @@ Counts are per zone, as everywhere else here, so a count of 1 restores three nod
 
 Persistent volumes and the database survive a stop; running workspaces do not. Overnight and at weekends this saves roughly two thirds of the ~$150 node line, but the ~$75 control plane fee continues while the cluster exists, as do disks and reserved addresses.
 
-Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning takes 15–30 minutes each morning before Coder is reachable again.
+Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning takes 15–30 minutes each morning before Coder is reachable again. `task destroy:lite` does not change that — it keeps the DNS zone and its delegation, but the certificate lives in `modules/k8s` and is destroyed with the rest. What it saves is the registrar step, not the morning wait.
 
 Pinning the workspace pool to one zone makes its limits literal: `min_count = 1` / `max_count = 3` is one node to three, roughly $100/month idle rising to $300 saturated. Were the pool still spread across three zones those same numbers would mean three nodes to nine — the trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
 

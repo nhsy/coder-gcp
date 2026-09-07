@@ -18,6 +18,8 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
 | `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
 | `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone. |
+| `task destroy` | Tear everything down, innermost first. Confirms once, then unattended. |
+| `task destroy:lite` | The same, stopped short of `prereqs` — the delegated zone survives. |
 
 There is no unit test suite — verification is `validate` + `plan` + Helm rendering. To check a single module in isolation, target it: `task plan -- -target=module.gke`.
 
@@ -29,6 +31,12 @@ task apply   -- -auto-approve -refresh=false
 task gke     -- -replace='module.gke.google_container_node_pool.default["control"]'
 task all     -- -auto-approve      # CLI_ARGS is global, so this reaches every phase
 ```
+
+**`--yes` is the exception to that rule and goes *before* the task name.** It skips a Task-level
+`prompt:` — `destroy`, `destroy:lite`, `clean:state`, `coder:delete` — and is a Task flag, not a
+terraform one, so `task destroy -- --yes` hands `--yes` to terraform and fails. Write
+`task --yes destroy`. Without it a prompted task cancels outright when stdin is not a terminal
+rather than running unattended, which is what keeps them out of scripts by accident.
 
 Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task armor-check`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
@@ -80,7 +88,13 @@ The individual phase tasks all remain, and running them one at a time is equival
 task init → prereqs → nameservers → (delegate) → network → gke → credentials → k8s → monitoring → apply
 ```
 
-Reach for that when you want to stop between layers and look at something. `task destroy` tears down innermost-first, and is unchanged — it targets `monitoring`, `k8s` and `gke` in turn before an untargeted sweep, so it does not mirror `infra`.
+Reach for that when you want to stop between layers and look at something.
+
+**Teardown is two tasks of identical shape, differing only in their last command.** Both target `monitoring`, `k8s` and `gke` in turn — so neither mirrors `infra` — and then `task destroy` sweeps untargeted while **`task destroy:lite` targets `module.network`**. Targeting in a destroy plan reaches the target's *dependents*, never its dependencies, so `prereqs` survives `destroy:lite`. That is the entire difference, and it is worth a second task because the DNS zone survives with it: its nameservers do not change, so the rebuild is `task infra → k8s → apply` with no registrar step — the one part of the sequence that is not Terraform's to do. `task destroy` forfeits that, along with the static IP, the Artifact Registry and its mirrored image, and the Secret Manager shells.
+
+What `destroy:lite` does *not* keep is anything in the cluster: the Coder database, its users and every workspace go with `module.k8s`, as does the certificate, so a rebuild still waits on Certificate Manager. `prereqs` holds the owner *identity* secrets, so `task coder:bootstrap` re-seeds the account afterwards — and since `coder-admin-secrets.sh` refuses to add a second password version, the existing password is reused rather than rotated.
+
+**Both carry `-auto-approve` on every command and one `prompt:` in front.** One decision for one teardown, rather than four approvals for the same one — see the `--yes` note above for how to skip it. `deletion_protection` on the cluster blocks the `module.gke` step of either task until it is flipped in the tfvars.
 
 The phases exist because **the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists**.
 
@@ -132,7 +146,7 @@ Pin a pool with `single_zone = true` rather than naming a zone. `local.node_pool
 VMs for work a pod cannot do. Users pick at create time. Push them with `task coder:template:push` and
 `task coder:template:push:gce` (or `:all`); create with `task coder:create -- <name> --template <t>`.
 
-The VM path needs three things the pod path does not, all in `modules/prereqs`:
+The VM path needs three things the pod path does not, the first two in `modules/prereqs`:
 
 - **`coderWorkspaceCompute_<id>`**, a custom role with instance and disk verbs only. Never use
   `roles/compute.instanceAdmin.v1` here — it is project-wide and covers the GKE node VMs.
@@ -141,7 +155,7 @@ The VM path needs three things the pod path does not, all in `modules/prereqs`:
   `auth = "google-instance-identity"` rather than a token sitting in readable instance metadata.
   `coderd` holds `roles/iam.serviceAccountUser` on it, because attaching a service account to an
   instance is privileged in its own right.
-- **`workspace-snet-<id>`** with Private Google Access on. VMs have no external IP, so without it every
+- **`workspace-snet-<id>`** with Private Google Access on — the one of the three that `modules/network` creates rather than `modules/prereqs`, since it is a subnet of that module's VPC; only its name is derived at the root from `prereqs`' `unique_id`. VMs have no external IP, so without it every
   `*.googleapis.com` call would route out through Cloud NAT and back over the internet, consuming NAT
   ports shared with the GKE nodes. It does **not** cover agent registration: that hairpins through NAT
   past Cloud Armor like everything else.
