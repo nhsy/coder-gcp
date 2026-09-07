@@ -237,15 +237,59 @@ tasks:
   # Stops at the registrar step on a fresh domain, because `infra` will not
   # start until the zone is delegated. That is the intended shape rather than a
   # limitation: delegate, run `task all` again, and the earlier phases replay as
-  # no-ops. No delegation-check step of its own -- `infra` runs it first.
+  # no-ops.
+  #
+  # delegation-wait is what makes that stop workable rather than merely correct.
+  # `prereqs` creates the zone, so this is the first moment the nameservers
+  # exist, and the check prints the expected set on every poll -- so it hands
+  # the operator the values to register and a five-minute window to register
+  # them in, with no separate `task nameservers` step needed. An already
+  # delegated domain passes on the first poll and costs nothing. The polling
+  # form is the right one here specifically because propagation is not instant:
+  # a single check seconds after the registrar accepts the change fails without
+  # meaning anything, which on this path would look like `task all` rejecting a
+  # delegation that was just made.
+  #
+  # `infra` still runs its own single-shot delegation-check immediately after.
+  # It is a no-op on this path, and it is what gates `task infra` when run on
+  # its own.
   all:
     desc: Run every phase in order
     cmds:
       - task: init
       - task: prereqs
+      - task: delegation-wait
       - task: infra
-      - task: k8s
+      # No `task k8s` step. Targeting module.k8s exists to keep the kubernetes
+      # and helm providers out of the graph until the cluster they configure
+      # from exists -- and by this point `infra` has built it and fetched
+      # credentials, so both providers evaluate fine and the untargeted apply
+      # covers module.k8s along with everything else. One apply rather than a
+      # targeted one immediately followed by the same work untargeted.
+      #
+      # The `task k8s` phase remains for running the sequence by hand, where
+      # stopping between layers is the point.
       - task: apply
+      # Ahead of armor-wait for the error message rather than for the wait.
+      # armor-check curls the public URL from inside the cluster, so a coderd
+      # that is not serving yet comes back as a 502 and is reported as "the
+      # load balancer or Coder itself may be unhealthy" -- on a task whose name
+      # says Cloud Armor. Failing here instead names the pod.
+      - task: pod-wait
+      # The last step, and the only one here that is not Terraform reaching a
+      # desired state. Everything above returns as soon as the API accepts the
+      # change; the NAT hairpin only works once Cloud Armor has propagated to
+      # the edge, the load balancer is serving and the certificate has issued --
+      # all on their own clocks, and all of them things a workspace needs. So
+      # `task all` is not finished when the apply is: it waits for the path the
+      # agents actually use.
+      #
+      # Five minutes, the same window as everywhere else, and deliberately not
+      # stretched to cover a first certificate issuance -- that takes 15-30
+      # minutes, and a wait long enough to always pass would be long enough to
+      # hide a genuine allowlist fault. A red line here on a cold start means
+      # "run task armor-check again", not "the apply failed".
+      - task: armor-wait
 
   ###
   # Teardown.
@@ -433,9 +477,26 @@ tasks:
 
       echo "${out}"
 
+  # A gate, unlike `task status`, which lists the same pods and judges nothing.
+  # Waits on coderd specifically: PostgreSQL is a helm_release with
+  # atomic = true, so Terraform has already waited for it, and coderd cannot
+  # become ready without it in any case.
+  pod-wait:
+    desc: Wait for the coderd pods to be Ready. Five minutes, then reports what is stuck
+    cmd: ./scripts/pod-wait.sh {{.NAMESPACE}} app.kubernetes.io/name=coder
+
   armor-check:
     desc: Prove the NAT hairpin path is allowlisted. Expect 200, not 403
     cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}"
+
+  # The one to run straight after an apply that touched Cloud Armor or the
+  # Gateway. A policy change takes minutes to reach every edge, so a single
+  # check moments after terraform returns is expected to 403 or 000 without
+  # meaning anything. No {{.CLI_ARGS}}, for the reason given on
+  # delegation-check above.
+  armor-wait:
+    desc: Poll the NAT hairpin path for five minutes until Cloud Armor allows it
+    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}" --wait
 
   gateway-check:
     desc: Curl the public endpoint from here. Proves TLS, routing and the management IP allowlist

@@ -51,6 +51,29 @@ curl_error() {
   esac
 }
 
+flatten() {
+  tr '\n' ' ' | sed 's/ $//'
+}
+
+# What curl will actually use, which is not what dig uses. dig talks to a
+# nameserver directly and bypasses the operating system's stub resolver and its
+# cache, so a name can dig cleanly and still fail to resolve in curl -- a
+# resolver that SERVFAILed while the A records were still being created caches
+# that failure and keeps serving it after the public answer is correct. Each
+# branch below queries the stub resolver rather than a nameserver, which is the
+# whole point; the dig fallback is a last resort that cannot show the split.
+resolve_local() {
+  local host="${1}"
+
+  if command -v dscacheutil >/dev/null 2>&1; then
+    dscacheutil -q host -a name "${host}" 2>/dev/null | awk '/^ip_address:/ { print $2 }' | sort -u
+  elif command -v getent >/dev/null 2>&1; then
+    getent ahostsv4 "${host}" 2>/dev/null | awk '{ print $1 }' | sort -u
+  else
+    dig +short A "${host}" 2>/dev/null || true
+  fi
+}
+
 probe() {
   local host="${1}" label="${2}"
   local out code verify ip time rc=0
@@ -60,6 +83,15 @@ probe() {
 
   if ((rc != 0)); then
     printf '%-10s %s: %s\n' "${label}" "${host}" "$(curl_error "${rc}")"
+
+    # curl resolves through this machine, not through RESOLVER, so a failure
+    # here does not on its own mean the records are wrong. The table above is
+    # what separates the two; point at it rather than repeating it.
+    if ((rc == 6)); then
+      echo "  Compare the two columns above: an answer under ${RESOLVER#@} and" >&2
+      echo "  none under 'this machine' is a local cache, not the deployment." >&2
+    fi
+
     return "${RC_BROKEN}"
   fi
 
@@ -94,12 +126,35 @@ main() {
   local wildcard="probe.${domain}"
   local failed=0
 
-  echo "Public DNS:"
+  # Both resolvers, side by side. The public one answers "do the records
+  # exist", the local one answers "will curl find them" -- and they are
+  # different questions. Reporting only the first makes a stale local cache
+  # look like a Gateway fault, because the section says the name resolves and
+  # the probe below then says it cannot be resolved.
+  local public local_answer stale=0
+  echo "DNS:"
+  printf '  %-28s %-24s %s\n' "" "${RESOLVER#@}" "this machine"
   for host in "${domain}" "${wildcard}"; do
-    printf '  %-28s %s\n' "${host}" \
-      "$(dig +short A "${host}" "${RESOLVER}" | tr '\n' ' ' | sed 's/ $//' || true)"
+    public="$(dig +short A "${host}" "${RESOLVER}" | flatten || true)"
+    local_answer="$(resolve_local "${host}" | flatten || true)"
+
+    printf '  %-28s %-24s %s\n' \
+      "${host}" "${public:-(none)}" "${local_answer:-(none)}"
+
+    if [[ -n "${public}" && -z "${local_answer}" ]]; then
+      stale=1
+    fi
   done
   echo
+
+  # Named here rather than left to the probe's "could not resolve", which does
+  # not say which resolver failed or that the deployment is fine.
+  if ((stale)); then
+    echo "Resolves publicly but not on this machine -- a stale local resolver cache," >&2
+    echo "not the deployment. On macOS:" >&2
+    echo "  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder" >&2
+    echo >&2
+  fi
 
   # Worth naming explicitly: a zone with no A records still delegates, so
   # task delegation-check passes and the certificate reaches ACTIVE while

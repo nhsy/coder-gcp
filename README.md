@@ -55,12 +55,26 @@ task credentials
 task monitoring     # phase 6
 ```
 
-`task all` runs the whole sequence. On a fresh domain it stops at the registrar step, because
-`task infra` will not start until the zone is delegated — register the nameservers it printed and
-run it again, and the earlier phases replay as no-ops. `task destroy` tears down innermost-first;
-`task destroy:lite` is the same teardown stopped short of `prereqs`, so the zone stays delegated
-and the rebuild is `task infra → k8s → apply` with no registrar step. Both confirm once, then run
-unattended.
+`task all` runs the whole sequence, with a wait at each end of it. After `task prereqs` it polls
+for the delegation for five minutes, printing the nameservers to register on every attempt, so a
+domain you can register inside that window carries straight on; otherwise it stops there, because
+`task infra` will not start until the zone is delegated. Register the nameservers it printed and
+run it again — the earlier phases replay as no-ops. It has no `task k8s` step of its own: by that
+point the cluster exists, so the untargeted `task apply` covers `module.k8s` along with the rest.
+
+Its last two steps are waits rather than applies. `task pod-wait` blocks until the coderd pods are
+Ready — mostly a formality, since the Helm release already waited, but it means a control plane
+that is down is named as such instead of surfacing as a strange HTTP status in the next step. Then
+`task armor-wait` holds for five minutes until the NAT hairpin returns 200. The applies above finish when the API accepts them, but the path every workspace agent
+actually uses needs Cloud Armor propagated to the edge, the load balancer serving and the
+certificate issued — none of which the apply waits for. **On a first build this step will often go
+red over a perfectly good apply**, because Certificate Manager can take 15–30 minutes to issue.
+Re-run `task armor-check` before reading it as a failure: a 000 means the certificate is still
+coming, a 403 means the allowlist is genuinely wrong.
+
+`task destroy` tears down innermost-first; `task destroy:lite` is the same teardown stopped short
+of `prereqs`, so the zone stays delegated and the rebuild is `task infra → k8s → apply` with no
+registrar step. Both confirm once, then run unattended.
 `task status` summarises the health of a running deployment in one screen — delegation,
 certificate, Gateway, the pods in both namespaces and the public endpoint — with every section
 reported even when an earlier one fails. `task gcp-auth` refreshes both sets of Google
@@ -124,7 +138,8 @@ and stops rather than building a cluster whose certificate cannot be issued. `ta
 it too, as its first section.
 
 `task delegation-wait` is the one to run straight after registering the nameservers, in a second
-window while `task infra` waits. Propagation is not instant, so a single check a few seconds after
+window while `task infra` waits — and it is the form `task all` uses on this step for the same
+reason. Propagation is not instant, so a single check a few seconds after
 the registrar accepts the change is expected to fail without meaning anything. Only the delegation
 is retried — a missing managed zone is a state no amount of waiting changes, so it still fails
 immediately.
