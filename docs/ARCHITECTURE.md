@@ -431,6 +431,26 @@ Targeted applies also write only the outputs reachable from the targeted module,
 
 Two data sources in `modules/prereqs` (`google_project`, `google_compute_zones`) read through APIs that the same module enables, so they carry an explicit `depends_on` that defers the read to apply time. Without it, the first plan against a fresh project fails with `SERVICE_DISABLED`.
 
+### The sequence in practice
+
+`task prereqs` → register the nameservers at the registrar → `task all` → `task coder:bootstrap`.
+
+`task all` is `init`, `prereqs`, `delegation-wait`, `infra`, `apply`, `pod-wait`, `armor-wait`. It has no `k8s` step: by the time it reaches `apply` the cluster exists, so the untargeted graph covers `module.k8s` along with the rest.
+
+Three of those are waits rather than applies, because an apply returns as soon as the API accepts the change. `delegation-wait` polls five minutes for the registrar step, the one part of the sequence Terraform cannot perform. `pod-wait` blocks until `coderd` is Ready, and `armor-wait` until the NAT hairpin returns 200 — so the sequence ends on the path a workspace agent actually uses rather than on Terraform's last API call.
+
+### Owner bootstrap
+
+The deployment starts with no users, and a template push needs a session, so `task coder:bootstrap` follows the apply: generate the owner password into Secret Manager, create the owner with it, mirror the workspace image into Artifact Registry, push the template. Every step is re-runnable. It sits outside `task all` because it depends on DNS, TLS and a healthy load balancer, none of which the apply waits for.
+
+### Health report
+
+`task status` composes the individual checks — delegation, certificate, Gateway objects, the pods in both namespaces via `scripts/pod-health.sh`, the public endpoint — into one screen, and runs every section even when an earlier one fails, because the first failure is usually explained by a later line. It exits 0 regardless: a report rather than a gate, so nothing can depend on it.
+
+### Teardown
+
+`task destroy` targets `monitoring`, `k8s` and `gke` in turn, then sweeps untargeted. `task destroy:lite` is the same shape but ends at `-target=module.network`, which leaves `modules/prereqs` standing — targeting in a destroy plan reaches a target's *dependents*, never its dependencies. The DNS zone survives with its delegation intact, so a rebuild skips the registrar step. It preserves nothing inside the cluster: the database, its users, every workspace and the certificate all go with `module.k8s`, so a rebuild still waits on Certificate Manager.
+
 ### Provider versions
 
 All providers are pinned to current major versions and verified against the Terraform registry.

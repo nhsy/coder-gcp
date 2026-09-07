@@ -33,119 +33,70 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 ## Usage
 
 ```bash
-task                # list all tasks
-task init           # preflight, bootstrap APIs, hooks, terraform init
-task prereqs        # phase 1
-task nameservers    # delegate these at the registrar before continuing
-task infra          # phases 2, 3 and 6, then cluster credentials
-task k8s            # phases 4-5
-task apply          # full graph, untargeted
+task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
+task nameservers           # register these at your registrar before continuing
+task all                   # everything else, then two health waits
+task status                # confirm DNS, certificate, Gateway, pods and endpoint
+task bootstrap             # owner account, workspace image, workspace template
+task ui                    # copy the owner password and open the dashboard
 ```
 
-Only two seams in that sequence need a human: delegating the zone at the registrar after
-`task prereqs`, and fetching cluster credentials after the GKE cluster exists. `task infra` is
-everything between them — `network`, `gke` and `monitoring` in one targeted apply, followed by
-`task credentials` — and it refuses to start until `task delegation-check` passes. The individual
-phase tasks remain, and running them one at a time is equivalent:
+That is the whole deployment. `task` on its own lists every task, and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) explains what each phase builds and why.
 
-```bash
-task network        # phase 2
-task gke            # phase 3
-task credentials
-task monitoring     # phase 6
-```
+Three things to expect on a first run:
 
-`task all` runs the whole sequence, with a wait at each end of it. After `task prereqs` it polls
-for the delegation for five minutes, printing the nameservers to register on every attempt, so a
-domain you can register inside that window carries straight on; otherwise it stops there, because
-`task infra` will not start until the zone is delegated. Register the nameservers it printed and
-run it again — the earlier phases replay as no-ops. It has no `task k8s` step of its own: by that
-point the cluster exists, so the untargeted `task apply` covers `module.k8s` along with the rest.
+- **The registrar step is the only part that is not Terraform's.** `task all` polls five minutes
+  for the delegation; register inside that window and it carries on, otherwise it stops there and
+  you run it again.
+- **`armor-wait`, its last step, often goes red over a good apply** while the certificate is still
+  issuing — 15–30 minutes here, up to a few hours per Google. Re-run `task armor-check` before
+  reading it as a failure: 000 means the certificate is still coming, 403 means the allowlist is
+  genuinely wrong.
+- **`task bootstrap` is separate** (it is `coder:bootstrap`, aliased) because `task all` leaves a
+  deployment with no users, and it needs DNS, TLS and a healthy load balancer that the apply does
+  not wait for.
 
-Its last two steps are waits rather than applies. `task pod-wait` blocks until the coderd pods are
-Ready — mostly a formality, since the Helm release already waited, but it means a control plane
-that is down is named as such instead of surfacing as a strange HTTP status in the next step.
+`task destroy` tears down innermost-first; `task destroy:lite` stops short of `prereqs`, keeping
+the zone delegated so a rebuild needs no registrar step.
 
-`task armor-wait` then holds for five minutes until the NAT hairpin returns 200 — the path every
-workspace agent uses, which needs Cloud Armor propagated to the edge, the load balancer serving
-and the certificate issued. The applies above finish when the API accepts them and wait for none
-of that. **On a first build this step will often go red over a perfectly good apply**, because
-Certificate Manager issuance runs to 15–30 minutes here, and Google documents up to a few
-hours. Re-run `task armor-check` before reading it
-as a failure: a 000 means the certificate is still coming, a 403 means the allowlist is genuinely
-wrong.
-
-`task destroy` tears down innermost-first; `task destroy:lite` is the same teardown stopped short
-of `prereqs`, so the zone stays delegated and the rebuild is `task infra → k8s → apply` with no
-registrar step. Both confirm once, then run unattended.
-`task status` summarises the health of a running deployment in one screen — delegation,
-certificate, Gateway, the pods in both namespaces and the public endpoint — with every section
-reported even when an earlier one fails. `task gcp-auth` refreshes both sets of Google
-credentials when they expire.
-
-That leaves the infrastructure up but the deployment unusable: Coder starts with no users at all,
-and `coder templates push` needs a session. `task coder:bootstrap` finishes the job, running four
-tasks that are each re-runnable on their own:
-
-```bash
-task coder:admin-secrets     # generate the owner password into Secret Manager
-task coder:init              # create the owner account with it
-task workspace-image:mirror  # copy the workspace image into Artifact Registry
-task coder:template:push     # register the workspace template
-```
-
-The mirror step is not optional for pod workspaces: `var.image` is required and the push passes the
-Artifact Registry tag, so skipping it leaves a template that pushes cleanly and then fails to pull.
-`task coder:template:push:all` pushes both templates. Create and remove workspaces with
-`task coder:create -- <name> --template <kubernetes|gce>` and `task coder:delete -- <name>`.
-Rich parameters have to be passed explicitly when there is no TTY, e.g.
-`--parameter machine_type=e2-standard-2 --parameter disk_size=50` — `--yes` skips the confirmation
-prompt but not the parameter prompts.
-
-Both are re-runnable. `coder:init` probes `GET /api/v2/users/first` to tell an unclaimed deployment from a claimed one, and `coder:admin-secrets` refuses to add a second password version behind an account already using the first. `task coder:admin-password` copies the password to the clipboard rather than printing it.
-
-Every Terraform task passes through anything after `--`, so no Taskfile change is needed for ad-hoc flags:
-
-```bash
-task prereqs -- -auto-approve
-task apply   -- -auto-approve -refresh=false
-task gke     -- -replace='module.gke.google_container_node_pool.default["control"]'
-task all     -- -auto-approve      # reaches every phase
-```
-
-The exception is `--yes`, which skips the confirmation on `destroy`, `destroy:lite`, `clean:state`
-and `coder:delete`. It is a Task flag rather than a Terraform one, so it goes *before* the task
-name — `task --yes destroy` — and without it those tasks cancel outright when stdin is not a
-terminal, rather than running unattended.
-
-`task init` is idempotent. It checks the required CLIs and credentials, enables the three bootstrap APIs Terraform cannot enable for itself, installs the pre-commit hooks, and runs `terraform init`. Every other API is owned by `modules/prereqs`.
-
-`task test:ci` is the full verification gate and is what CI should call.
-
-`task nodepool:stop` scales all node pools to zero out of hours and `task nodepool:start` restores them. See [§13](docs/ARCHITECTURE.md#13-cost).
+`task test:ci` is the full verification gate and what CI calls.
 
 > **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them rather than removing them. State deletion lives behind `task clean:state`, which prompts and refuses while the state still manages resources. `task destroy` is what you actually want.
 
-### DNS delegation is a manual, blocking step
+### Coder templates
 
-`modules/prereqs` creates the public zone, but a new zone is authoritative for nothing until its nameservers are registered at the domain's registrar. Certificate Manager cannot validate its DNS authorization until that delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error.
+Two, chosen when a workspace is created:
+
+| Template | Workspace is | For |
+|---|---|---|
+| `kubernetes` | a pod on the `workspaces` node pool | most work — fast start on the warm node, home volume persists |
+| `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
+
+`task bootstrap` pushes `kubernetes`. Push the other with `task coder:template:push:gce`, or both
+with `task coder:template:push:all`.
 
 ```bash
-task nameservers        # the NS records to register
-task delegation-check   # compares expected against what actually resolves
-task delegation-wait    # the same check, polled for five minutes
+task coder:create -- <name> --template <kubernetes|gce>
+task coder:workspaces      # list them and their state
+task coder:delete -- <name>
 ```
 
-Do this after `task prereqs` and before `task infra`, which runs the same check as its first step
-and stops rather than building a cluster whose certificate cannot be issued. `task status` reports
-it too, as its first section.
+The pod template needs its image mirrored first — `var.image` is required and has no default — which
+is why `task bootstrap` runs `workspace-image:mirror` before the push. See
+[§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
 
-`task delegation-wait` is the one to run straight after registering the nameservers, in a second
-window while `task infra` waits — and it is the form `task all` uses on this step for the same
-reason. Propagation is not instant, so a single check a few seconds after
-the registrar accepts the change is expected to fail without meaning anything. Only the delegation
-is retried — a missing managed zone is a state no amount of waiting changes, so it still fails
-immediately.
+### Node pool scaling
+
+```bash
+task nodepool:stop                    # every pool to zero, Coder offline
+task nodepool:start                   # restore the declared sizes
+task nodepool:resize -- 2 workspaces  # one pool, any count
+```
+
+Persistent volumes and the database survive a stop; running workspaces do not, so check
+`task coder:workspaces` first. **GCE VM workspaces are not on a node pool** and keep billing
+regardless. Costs are in [§13](docs/ARCHITECTURE.md#13-cost).
 
 ### Edition drives the coderd replica count
 
@@ -158,12 +109,6 @@ coder_edition = "premium"
 ```
 
 `coder_replicas` overrides the pairing and is null by default. Note that at one replica `coderd` is a single point of failure alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
-
-### Phased applies use `-target`
-
-Each phase is a `terraform apply -target=module.<name>`, because the `kubernetes` and `helm` providers configure from GKE outputs and cannot evaluate before the cluster exists — see [§11](docs/ARCHITECTURE.md#11-phased-apply) for the mechanism.
-
-Two consequences to expect. Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phase; that is expected here, not a fault, and `task apply` on the untargeted graph is the check — a clean no-op confirms the phases produced the same state. And a targeted apply writes only the outputs reachable from its module, so most `terraform output` values are absent until `task apply` has run.
 
 ## Requirements
 

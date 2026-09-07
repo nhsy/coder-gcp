@@ -13,6 +13,9 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | Command | Purpose |
 |---|---|
 | `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
+| `task all` | The whole deployment. Stops at the registrar step on a fresh domain; run it again after delegating. |
+| `task status` | Health of a running deployment in one screen. A report, not a gate — always exits 0. |
+| `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, template. Outside `task all`. |
 | `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh coder-templates/*/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
@@ -38,11 +41,11 @@ terraform one, so `task destroy -- --yes` hands `--yes` to terraform and fails. 
 `task --yes destroy`. Without it a prompted task cancels outright when stdin is not a terminal
 rather than running unattended, which is what keeps them out of scripts by accident.
 
-Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task pod-wait`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task pod-wait`, `task coder:admin-password`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
 `task status` is the first thing to run against a deployment that is misbehaving. It composes the individual checks into one screen — delegation, certificate, Gateway objects, the pods in both namespaces via `scripts/pod-health.sh`, and the public endpoint — and every section runs even when an earlier one fails, because the first failure is usually explained by a later line. It is a report, not a gate: it exits 0 regardless, so nothing can depend on it. `pod-health.sh` is the one part that judges rather than lists, and it treats Running-but-not-all-containers-ready as unhealthy — the case the `STATUS` column reads as fine.
 
-The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:bootstrap`, `task coder:admin-secrets`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
+The `coder:` namespace wraps the Coder CLI rather than `kubectl`: `task coder:bootstrap`, `task coder:admin-secrets`, `task coder:admin-password`, `task coder:init`, `task coder:login`, `task coder:template:push|list|versions`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token — not kubeconfig — and only work once `task gateway-check` passes. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
 
 **`check-tools.sh` treats "required" as "`task all` cannot complete without it", and nothing weaker.**
 That makes the required set three tools — `terraform`, `gcloud`, `dig`. Everything else is reported
@@ -334,4 +337,6 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 - Scripts over 20 lines live in `scripts/`, are invoked from the Taskfile, use `#!/bin/bash` with `set -euo pipefail`, and must pass `shellcheck`.
 - Pre-commit hooks (`terraform_fmt`, `terraform_validate`, `terraform_tflint`, `gitleaks`, `shellcheck`) gate every commit. Never bypass with `--no-verify`.
 - **The `shellcheck` hook is a `repo: local`, `language: system` entry calling the locally installed binary**, not `koalaman/shellcheck-precommit`. That hook is `language: docker_image`, so it cannot lint a script without a running Docker daemon — a hard Docker dependency on every commit, in a repository where Docker is otherwise needed by one task. The local form also means `task lint` and the hook call the same binary and cannot diverge. The cost is that `shellcheck` must be installed to commit, which is why `check-tools.sh` reports it as an optional tool.
+- **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. `setup` predates that and is still a wrapper task calling `init`; prefer the native form for anything new, and convert `setup` if it is ever touched.
+- **`task ui` and `task coder:admin-password` are the only macOS-only tasks**, using `open` and `pbcopy`. Both sit in the README's main sequence, so anything replacing or imitating them needs `xdg-open` and `xclip`/`wl-copy` fallbacks to work on Linux. Nothing else in the repo assumes a host OS.
 - Large command output goes to `.tmp/` and is inspected with `grep`/`tail` rather than read wholesale.
