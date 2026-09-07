@@ -103,6 +103,17 @@ resource "google_container_node_pool" "default" {
   node_locations    = each.value.node_locations
   max_pods_per_node = each.value.max_pods
 
+  # min_node_count is a floor the autoscaler will not scale below, not a size
+  # it provisions up to: an autoscaled pool is created empty and grows only on
+  # a pending pod. So min_count = 1 did not give the workspaces pool a warm
+  # node on a fresh cluster -- it sat at zero until the first workspace, which
+  # then paid the node boot the setting exists to avoid, and only afterwards
+  # did the floor start holding. Creating the pool at its minimum is what makes
+  # the warm node real from the first build.
+  #
+  # Null for a fixed-size pool, where node_count already says how many.
+  initial_node_count = each.value.min_count
+
   dynamic "autoscaling" {
     for_each = each.value.min_count != null ? [1] : []
 
@@ -158,7 +169,11 @@ resource "google_container_node_pool" "default" {
     delete = "30m"
   }
 
+  # initial_node_count is ForceNew and read only at creation -- the autoscaler
+  # owns the count from then on. Ignoring it is what keeps adding the attribute
+  # from replacing every existing autoscaled pool to set a value that changes
+  # nothing about a pool already running.
   lifecycle {
-    ignore_changes = [node_config[0].labels]
+    ignore_changes = [node_config[0].labels, initial_node_count]
   }
 }

@@ -189,6 +189,8 @@ Setting `node_locations` to a single zone collapses a pool to one zone — the l
 
 The `workspaces` pool uses it, which is what makes its `min_count = 1` / `max_count = 3` a floor of one node and a ceiling of three rather than three and nine.
 
+**A floor is not a starting size.** `min_node_count` is what the autoscaler will not scale below; it does not provision up to it, so an autoscaled pool is created empty and grows only when a pod is pending. The module therefore sets `initial_node_count` from `min_count` as well. Without it the `workspaces` pool sat at zero on a fresh cluster — the first workspace triggered a `0->1` scale-up and paid the ~85s node boot the warm node exists to avoid, and only from then on did the floor hold. `initial_node_count` is ForceNew and read only at creation, since the autoscaler owns the count afterwards, so it is listed in the pool's `ignore_changes`: the attribute shapes new pools without replacing existing ones.
+
 ### Why the workspace pool is one regional pool, not three zonal ones
 
 Workspace home PVCs are zonal, so a workspace is pinned to a zone for its lifetime. That makes zone placement matter more than it would for stateless pods, and invites the idea of a pool per zone.
@@ -342,7 +344,7 @@ Defaults are 2 cores / 4 GB, with 4 cores / 8 GB — JetBrains' comfortable floo
 
 The defaults are chosen for density, not for comfort, because CPU request is what caps it. A workspace requests half its chosen CPU and all of its memory, so a 4-core / 8 GB workspace asks for 2000m and 8Gi; two of those need 4000m against the ~3431m an `e2-standard-4` has left after GKE's DaemonSets, so one workspace filled a node and `max_count = 3` on a single-zone pool capped the whole deployment at **three concurrent workspaces**. At 2 cores / 4 GB two fit per node, which is six. Anyone running the PyCharm backend should raise both and accept a node to themselves.
 
-The node pool no longer follows it all the way down. `min_count = 1` keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB workspace image with no layer cache. That pull is now regional rather than transatlantic; see below. `task nodepool:stop` is now the only thing that takes the pool to zero.
+The node pool no longer follows it all the way down. `min_count = 1`, with `initial_node_count` matching it, keeps one warm node so that starting the first workspace of the day skips a cold start — measured at ~85s for the node to boot and join, plus ~23s to pull the 393 MB workspace image with no layer cache. That pull is now regional rather than transatlantic; see below. `task nodepool:stop` is now the only thing that takes the pool to zero.
 
 ### Image provenance
 
