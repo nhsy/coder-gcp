@@ -74,8 +74,17 @@ tasks:
   # Provider/module init only. Read-only tasks depend on this rather than on
   # `init`, which would otherwise enable APIs and install hooks as a side
   # effect of running `task plan`.
+  #
+  # `run: once` because every phase task carries deps: [validate], and validate
+  # carries deps: [tf-init]. Task's default is run: always, and it collapses a
+  # repeated dependency only within a single task's own resolution -- a
+  # `- task: X` in cmds is a fresh invocation that brings its deps with it. So
+  # without this `task all` re-initialises and re-validates once per phase.
+  # once is scoped to a single `task` invocation, not cached between runs, so
+  # a standalone `task validate` or `task plan` is unaffected.
   tf-init:
     internal: false
+    run: once
     desc: Initialise Terraform providers and modules
     cmd: terraform init -input=false
 
@@ -85,6 +94,7 @@ tasks:
 
   validate:
     desc: Validate the configuration
+    run: once
     deps: ["tf-init"]
     cmd: terraform validate
 
@@ -284,12 +294,23 @@ tasks:
       # `task all` is not finished when the apply is: it waits for the path the
       # agents actually use.
       #
-      # Five minutes, the same window as everywhere else, and deliberately not
-      # stretched to cover a first certificate issuance -- that takes 15-30
-      # minutes, and a wait long enough to always pass would be long enough to
-      # hide a genuine allowlist fault. A red line here on a cold start means
-      # "run task armor-check again", not "the apply failed".
+      # Fifteen minutes, longer than the five-minute window used elsewhere
+      # because Cloud Armor propagation and load balancer warm-up routinely run
+      # past five on a first build. Still deliberately short of a first
+      # certificate issuance, which takes 15-30 minutes and can run to hours --
+      # a wait long enough to always pass would be long enough to hide a
+      # genuine allowlist fault. A red line here on a cold start means "run
+      # task armor-check again", not "the apply failed".
       - task: armor-wait
+      # armor-wait proves the path from inside the cluster, which is the one a
+      # workspace agent uses; this proves it from the operator's machine, which
+      # is the one the browser uses. They are different allowlist entries -- the
+      # NAT addresses against the management IP -- so a green armor-wait says
+      # nothing about whether you can reach the dashboard. It shows rather than
+      # asserts: curl without -f exits 0 on a 5xx, so this reports the endpoint
+      # and does not gate on it. It runs only if armor-wait passed; after a red
+      # one, `task gateway-check` is the outside-in check to reach for.
+      - task: curl-check
 
   ###
   # Teardown.
@@ -515,8 +536,8 @@ tasks:
   # meaning anything. No {{.CLI_ARGS}}, for the reason given on
   # delegation-check above.
   armor-wait:
-    desc: Poll the NAT hairpin path for five minutes until Cloud Armor allows it
-    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}" --wait
+    desc: Poll the NAT hairpin path for fifteen minutes until Cloud Armor allows it
+    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}" --wait 900
 
   gateway-check:
     desc: Curl the public endpoint from here. Proves TLS, routing and the management IP allowlist
@@ -524,13 +545,20 @@ tasks:
 
   # gateway-check asserts; this one just shows. Reach for it when a specific
   # path or header is in question rather than the health of the path as a whole.
+  # Only a CLI_ARGS that looks like a path is used as one. CLI_ARGS is global,
+  # so this task is reached from inside `task all` carrying whatever terraform
+  # flags that invocation had -- `task all -- -auto-approve` would otherwise
+  # curl https://<domain>-auto-approve, which does not resolve, and curl -sS
+  # exits non-zero on that, failing task all at its last step. Anything not
+  # starting with / is therefore not a path and falls through to /healthz.
   curl-check:
     desc: "Curl one path on the Coder endpoint. Usage: task curl-check -- /api/v2/buildinfo"
     cmd: |
       path='{{.CLI_ARGS}}'
+      case "${path}" in /*) ;; *) path=/healthz ;; esac
       curl -sS --max-time 15 -D - -o - \
         -w '\n--\nHTTP %{http_code}  ip=%{remote_ip}  tls_verify=%{ssl_verify_result}  %{time_total}s\n' \
-        "https://{{.DOMAIN}}${path:-/healthz}"
+        "https://{{.DOMAIN}}${path}"
 
   # The password copy is best-effort. This task's job is to open the dashboard,
   # so a deployment that has not been bootstrapped yet -- no password version in

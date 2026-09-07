@@ -49,7 +49,7 @@ Three things to expect on a first run:
 - **The registrar step is the only part that is not Terraform's.** `task all` polls five minutes
   for the delegation; register inside that window and it carries on, otherwise it stops there and
   you run it again.
-- **`armor-wait`, its last step, often goes red over a good apply** while the certificate is still
+- **`armor-wait`, its last gating step, can still go red over a good apply** while the certificate is still
   issuing — 15–30 minutes here, up to a few hours per Google. Re-run `task armor-check` before
   reading it as a failure: 000 means the certificate is still coming, 403 means the allowlist is
   genuinely wrong.
