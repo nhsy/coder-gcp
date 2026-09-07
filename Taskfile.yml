@@ -512,9 +512,16 @@ tasks:
         -w '\n--\nHTTP %{http_code}  ip=%{remote_ip}  tls_verify=%{ssl_verify_result}  %{time_total}s\n' \
         "https://{{.DOMAIN}}${path:-/healthz}"
 
+  # The password copy is best-effort. This task's job is to open the dashboard,
+  # so a deployment that has not been bootstrapped yet -- no password version in
+  # Secret Manager -- still gets a browser, with the script's own error on
+  # stderr saying why the clipboard is empty.
   ui:
-    desc: Open the Coder dashboard
-    cmd: open "https://{{.DOMAIN}}"
+    desc: Copy the owner password to the clipboard and open the Coder dashboard
+    cmds:
+      - task: coder:admin-password
+        ignore_error: true
+      - open "https://{{.DOMAIN}}"
 
   ###
   # Workspace templates
@@ -625,6 +632,7 @@ tasks:
   # tag already present, and a template push is a new version by design.
   coder:bootstrap:
     desc: Create the owner account, mirror the workspace image and push the template
+    aliases: [bootstrap]
     vars:
       REGISTRY:
         sh: terraform output -raw artifact_registry_url

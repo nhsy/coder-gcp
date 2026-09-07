@@ -38,7 +38,7 @@ terraform one, so `task destroy -- --yes` hands `--yes` to terraform and fails. 
 `task --yes destroy`. Without it a prompted task cancels outright when stdin is not a terminal
 rather than running unattended, which is what keeps them out of scripts by accident.
 
-Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task pod-wait`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task pod-wait`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
 `task status` is the first thing to run against a deployment that is misbehaving. It composes the individual checks into one screen — delegation, certificate, Gateway objects, the pods in both namespaces via `scripts/pod-health.sh`, and the public endpoint — and every section runs even when an earlier one fails, because the first failure is usually explained by a later line. It is a report, not a gate: it exits 0 regardless, so nothing can depend on it. `pod-health.sh` is the one part that judges rather than lists, and it treats Running-but-not-all-containers-ready as unhealthy — the case the `STATUS` column reads as fine.
 
@@ -61,7 +61,7 @@ as absent and names the task it blocks. Four entries repay a second look:
 task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push
 ```
 
-**`task coder:bootstrap` is that chain in one task**, and it is re-runnable rather than
+**`task coder:bootstrap` — aliased to `task bootstrap` — is that chain in one task**, and it is re-runnable rather than
 once-only, which is the reason it can exist as a task at all. Three of the four steps were
 already idempotent; the mirror was not, because the registry sets `immutable_tags = true` and a
 second mirror of a live tag fails at the push. `workspace-image:mirror` therefore carries a
