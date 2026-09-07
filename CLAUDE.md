@@ -13,7 +13,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | Command | Purpose |
 |---|---|
 | `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
-| `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh` |
+| `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh coder-templates/*/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
 | `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
@@ -279,7 +279,7 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 
 ## Gotchas
 
-- **DNS delegation is a manual, blocking step.** `modules/prereqs` creates the zone, but it is authoritative for nothing until its nameservers are registered at the registrar. Certificate Manager cannot validate its DNS authorization until delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error. Run `task nameservers` then `task delegation-check` after `task prereqs`, before `task k8s`.
+- **DNS delegation is a manual, blocking step.** `modules/prereqs` creates the zone, but it is authoritative for nothing until its nameservers are registered at the registrar. Certificate Manager cannot validate its DNS authorization until delegation resolves, and the certificate sits in `PROVISIONING` indefinitely with no useful error. Run `task nameservers` then `task delegation-check` after `task prereqs`, before `task k8s`. `task delegation-wait` is the same check polled for five minutes, which is what you want immediately after registering the nameservers — propagation is not instant, and a first failure usually means it has not propagated yet. It retries only the delegation: a missing managed zone fails straight away, because no amount of waiting creates one.
 - **Bitnami images must be pinned to `bitnamilegacy/`.** Since August 2025 the primary Bitnami catalogue publishes only a rolling `latest` tag for free use. The charts' own default image tags no longer exist on Docker Hub, so any values typo that drops an `image:` override surfaces as `ImagePullBackOff` on a tag that looks correct.
 - **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them. State deletion lives behind `task clean:state`, which prompts and refuses while state still manages resources. `task destroy` is what you actually want.
 - **Chart keys that look right but are silently ignored**: `serviceAccount.create: false` (use `disableCreate: true`, or the chart renders a colliding `ServiceAccount`) and `coder.podDisruptionBudget` (there is deliberately no PDB; adding one needs a separate `kubernetes_pod_disruption_budget_v1`).
@@ -290,4 +290,5 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 
 - Scripts over 20 lines live in `scripts/`, are invoked from the Taskfile, use `#!/bin/bash` with `set -euo pipefail`, and must pass `shellcheck`.
 - Pre-commit hooks (`terraform_fmt`, `terraform_validate`, `terraform_tflint`, `gitleaks`, `shellcheck`) gate every commit. Never bypass with `--no-verify`.
+- **The `shellcheck` hook is a `repo: local`, `language: system` entry calling the locally installed binary**, not `koalaman/shellcheck-precommit`. That hook is `language: docker_image`, so it cannot lint a script without a running Docker daemon — a hard Docker dependency on every commit, in a repository where Docker is otherwise needed by one task. The local form also means `task lint` and the hook call the same binary and cannot diverge. The cost is that `shellcheck` must be installed to commit, which is why `check-tools.sh` reports it as an optional tool.
 - Large command output goes to `.tmp/` and is inspected with `grep`/`tail` rather than read wholesale.
