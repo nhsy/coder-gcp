@@ -631,7 +631,7 @@ tasks:
   # password version, coder:init probes /api/v2/users/first, the mirror skips a
   # tag already present, and a template push is a new version by design.
   coder:bootstrap:
-    desc: Create the owner account, mirror the workspace image and push the template
+    desc: Create the owner account, mirror the workspace image and push both templates
     aliases: [bootstrap]
     vars:
       REGISTRY:
@@ -667,6 +667,12 @@ tasks:
       # steps above have already run. coder:template:push leaves it to CLI_ARGS
       # so an interactive push still confirms; here it is set for the caller.
       - task: coder:template:push
+        vars: {CLI_ARGS: "--yes"}
+      # Both templates, for the same reason the chain exists: a bootstrap that
+      # leaves `gce` unpushed hands the user a deployment whose VM path is
+      # provisioned in Terraform -- custom role, service account, subnet -- and
+      # unreachable from the UI. `--yes` for the same non-terminal stdin reason.
+      - task: coder:template:push:gce
         vars: {CLI_ARGS: "--yes"}
 
   # --use-parameter-defaults is what makes this non-interactive, not --yes.

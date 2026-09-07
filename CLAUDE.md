@@ -15,7 +15,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
 | `task all` | The whole deployment. Stops at the registrar step on a fresh domain; run it again after delegating. |
 | `task status` | Health of a running deployment in one screen. A report, not a gate — always exits 0. |
-| `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, template. Outside `task all`. |
+| `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, both templates. Outside `task all`. |
 | `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh coder-templates/*/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
@@ -61,11 +61,11 @@ as absent and names the task it blocks. Four entries repay a second look:
 `task all` leaves a deployment with **no users**, and `coder templates push` needs a session, so the stack is not usable until:
 
 ```
-task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push
+task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push → task coder:template:push:gce
 ```
 
 **`task coder:bootstrap` — aliased to `task bootstrap` — is that chain in one task**, and it is re-runnable rather than
-once-only, which is the reason it can exist as a task at all. Three of the four steps were
+once-only, which is the reason it can exist as a task at all. Four of the five steps were
 already idempotent; the mirror was not, because the registry sets `immutable_tags = true` and a
 second mirror of a live tag fails at the push. `workspace-image:mirror` therefore carries a
 `status:` guard that skips a tag already present in the registry. That loses nothing —
@@ -81,11 +81,17 @@ condition is `describe || docker info`, deliberately: `workspace-image:mirror` s
 would block a bootstrap that has no use for one. Docker is required only when the mirror will
 actually run.
 
-**The chain passes `--yes` to the template push itself.** `coder:template:push` leaves the flag to
-`CLI_ARGS` so an interactive push still confirms, but `coder templates push` asks
-`Upload "<dir>"? (yes/no)` when it is absent — and on a non-terminal stdin that does not hang, it
-dies with a bare `error: EOF` after the three preceding steps have already run. A chain whose whole
-point is being re-runnable cannot end on a prompt.
+**The chain passes `--yes` to both template pushes.** `coder:template:push` and
+`coder:template:push:gce` leave the flag to `CLI_ARGS` so an interactive push still confirms, but
+`coder templates push` asks `Upload "<dir>"? (yes/no)` when it is absent — and on a non-terminal
+stdin that does not hang, it dies with a bare `error: EOF` after the preceding steps have already
+run. A chain whose whole point is being re-runnable cannot end on a prompt.
+
+**It pushes `gce` as well as `kubernetes`**, because the VM path is provisioned by Terraform whether
+or not the template exists — the custom role, the no-roles service account and the Private Google
+Access subnet are all applied by `task all`. Stopping at the pod template leaves that infrastructure
+built and unreachable from the UI, which reads as a broken deployment rather than an unpushed
+template.
 
 `coder login` doubles as the first-user bootstrap when given the `CODER_FIRST_USER_*` environment, which is what `scripts/coder-init.sh` does. Two things make it safe to re-run: it probes `GET /api/v2/users/first` first (404 = unclaimed, 200 = already owned, anything else = a reachability fault worth reporting rather than a user worth creating), and `coder-admin-secrets.sh` refuses to add a second password version, since rotating the secret behind an existing account only puts the two out of step.
 

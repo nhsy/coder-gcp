@@ -73,8 +73,8 @@ Two, chosen when a workspace is created:
 | `kubernetes` | a pod on the `workspaces` node pool | most work — fast start on the warm node, home volume persists |
 | `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
 
-`task bootstrap` pushes `kubernetes`. Push the other with `task coder:template:push:gce`, or both
-with `task coder:template:push:all`.
+`task bootstrap` pushes both. Push one on its own with `task coder:template:push` or
+`task coder:template:push:gce`.
 
 ```bash
 task coder:create -- <name> --template <kubernetes|gce>
