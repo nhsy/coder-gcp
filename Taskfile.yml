@@ -373,8 +373,8 @@ tasks:
     desc: Destroy everything except prereqs, so the delegated zone survives
     prompt: This destroys the cluster, its workloads and the VPC. The Coder database, its users and every workspace go with it. prereqs survives, so the zone stays delegated. Continue?
     cmds:
-      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - task: gateway-teardown
+      - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.network -auto-approve {{.CLI_ARGS}}
