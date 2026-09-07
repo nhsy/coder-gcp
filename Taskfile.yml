@@ -299,8 +299,8 @@ tasks:
   # which does not.
   #
   # -auto-approve is unconditional here and a single `prompt:` stands in for the
-  # four "Do you really want to destroy" approvals it removes -- one decision for
-  # one teardown, rather than four for the same one. `--yes` skips a Task prompt
+  # five "Do you really want to destroy" approvals it removes -- one decision for
+  # one teardown, rather than five for the same one. `--yes` skips a Task prompt
   # and is a Task flag, so unlike every other flag in this file it goes BEFORE
   # the task name: `task --yes destroy`, not `task destroy -- --yes`. CLI_ARGS
   # still comes last, so `task destroy -- -refresh=false` works as before.
@@ -308,10 +308,29 @@ tasks:
   # `deletion_protection` on the cluster (gke.tf) blocks the module.gke step of
   # either task until it is flipped in the tfvars.
   ###
+
+  # First step of both teardowns, and the reason either completes in one run.
+  # The Gateway objects are uninstalled on their own, and then the wait holds
+  # until the GKE Gateway controller has finished deleting the backend service
+  # that carries the Cloud Armor policy. Without it the module.k8s destroy
+  # reaches google_compute_security_policy while that backend service still
+  # references it, and GCP rejects the delete with a 400 that terraform does not
+  # retry -- so the teardown fails and the second run succeeds only because the
+  # controller finished in between.
+  #
+  # Targeting helm_release.coder_prereqs in a destroy plan already reaches its
+  # dependents; helm_release.coder is named for legibility, not necessity.
+  gateway-teardown:
+    desc: Uninstall the Gateway objects and wait for GKE to release the Cloud Armor policy
+    cmds:
+      - terraform destroy -var-file={{.TFVARS}} -target=module.k8s.helm_release.coder -target=module.k8s.helm_release.coder_prereqs -auto-approve {{.CLI_ARGS}}
+      - ./scripts/gateway-teardown.sh {{.PROJECT}}
+
   destroy:
     desc: Destroy everything, innermost layer first
     prompt: This destroys everything, including the DNS zone. Its nameservers change, so the zone must be delegated at the registrar again before a rebuild can issue a certificate. Continue?
     cmds:
+      - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
@@ -334,6 +353,7 @@ tasks:
     prompt: This destroys the cluster, its workloads and the VPC. The Coder database, its users and every workspace go with it. prereqs survives, so the zone stays delegated. Continue?
     cmds:
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
+      - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.network -auto-approve {{.CLI_ARGS}}

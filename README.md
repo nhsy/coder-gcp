@@ -58,7 +58,10 @@ Three things to expect on a first run:
   not wait for.
 
 `task destroy` tears down innermost-first; `task destroy:lite` stops short of `prereqs`, keeping
-the zone delegated so a rebuild needs no registrar step.
+the zone delegated so a rebuild needs no registrar step. Both open by uninstalling the Gateway
+objects and waiting for GKE to release the Cloud Armor policy attached to the backend service it
+owns — without that wait the policy delete is rejected as still in use and the teardown needs a
+second run.
 
 `task test:ci` is the full verification gate and what CI calls.
 
