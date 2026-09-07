@@ -625,11 +625,41 @@ tasks:
   # tag already present, and a template push is a new version by design.
   coder:bootstrap:
     desc: Create the owner account, mirror the workspace image and push the template
+    vars:
+      REGISTRY:
+        sh: terraform output -raw artifact_registry_url
+    # mirror-image.sh tests `docker info` too, but it does so at step three --
+    # by which point coder:init has created the owner account and the chain has
+    # half-completed. Re-running is safe, so this is not a correctness fix; it
+    # is that "Docker is not running" arriving after two steps of output reads
+    # as a bootstrap fault rather than a stopped daemon. Fail before anything
+    # has been done.
+    #
+    # The `||` is what keeps it honest. workspace-image:mirror carries a
+    # `status:` guard on exactly this describe, so an already-mirrored tag skips
+    # the step and never touches Docker -- demanding a running daemon there
+    # would block a bootstrap that has no use for one. Docker is required only
+    # when the mirror will actually run.
+    preconditions:
+      - sh: >-
+          gcloud artifacts docker images describe
+          {{.REGISTRY}}/{{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
+          --project {{.PROJECT}} >/dev/null 2>&1 || docker info >/dev/null 2>&1
+        msg: >-
+          Docker is not running, and {{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
+          is not mirrored yet -- task workspace-image:mirror needs the daemon.
+          Start Docker and retry.
     cmds:
       - task: coder:admin-secrets
       - task: coder:init
       - task: workspace-image:mirror
+      # --yes, because this chain has to run unattended and the push asks
+      # `Upload "<dir>"? (yes/no)` otherwise -- which does not hang on a
+      # non-terminal stdin, it dies with a bare `error: EOF` after the three
+      # steps above have already run. coder:template:push leaves it to CLI_ARGS
+      # so an interactive push still confirms; here it is set for the caller.
       - task: coder:template:push
+        vars: {CLI_ARGS: "--yes"}
 
   # --use-parameter-defaults is what makes this non-interactive, not --yes.
   # --yes only bypasses the final confirmation; every coder_parameter without an

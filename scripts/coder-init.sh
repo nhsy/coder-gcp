@@ -22,16 +22,35 @@ readonly PASSWORD_SECRET="coder-admin-password"
 # The suffix on the secret id is random per deployment, so the name is
 # discovered rather than assumed. gcloud filters on the full resource path even
 # though --format prints the bare id, hence the leading slash.
-password() {
-  local project="$1" id
+#
+# No --limit here, and it is not an oversight: gcloud applies --limit BEFORE
+# --filter, so --limit=1 keeps whichever secret sorts first in the project and
+# then filters that one candidate. coder-admin-email-* sorts ahead of
+# coder-admin-password-*, so the lookup returned nothing while the secret sat
+# there in plain sight. Match first, take the head after.
+admin_password() {
+  local project="$1" matches count id
 
-  id="$(gcloud secrets list --project "${project}" \
-    --filter="name ~ /${PASSWORD_SECRET}-[a-z0-9]+\$" --format='value(name)' --limit=1 2>/dev/null || true)"
+  matches="$(gcloud secrets list --project "${project}" \
+    --filter="name ~ /${PASSWORD_SECRET}-[a-z0-9]+\$" --format='value(name)' 2>/dev/null || true)"
+  count="$(grep -c . <<<"${matches}" || true)"
 
-  if [[ -z "${id}" ]]; then
+  if [[ "${count}" -eq 0 ]]; then
     echo "No secret matching '${PASSWORD_SECRET}-*' in ${project}. Run 'task prereqs' first." >&2
     return 1
   fi
+
+  # More than one means an old suffix survived a rebuild. Logging in with the
+  # wrong one creates the owner against a password nobody can look up, so
+  # refuse rather than pick -- coder-admin-secrets.sh refuses the same way.
+  if [[ "${count}" -gt 1 ]]; then
+    echo "Several secrets match '${PASSWORD_SECRET}-*':" >&2
+    echo "${matches}" | awk '{ print "  " $0 }' >&2
+    echo "Remove the stale one before creating the owner." >&2
+    return 1
+  fi
+
+  id="${matches}"
 
   if ! gcloud secrets versions access latest --secret "${id}" --project "${project}" 2>/dev/null; then
     echo "${id} has no version yet. Run 'task coder:admin-secrets' to generate one." >&2
@@ -93,13 +112,45 @@ main() {
     return 0
   fi
 
+  # Resolved into a variable before the login rather than inline in its
+  # environment prefix, because bash does not apply set -e to a command
+  # substitution in an assignment prefix when the command has a command word.
+  # Inline, a failed lookup printed its error, set an empty password and ran
+  # `coder login` anyway -- which, given no password, falls back to prompting
+  # for one. A bootstrap that cannot read its credential must stop, not ask.
+  local password
+  if ! password="$(admin_password "${project}")"; then
+    echo "Cannot create the owner without the admin password." >&2
+    exit 1
+  fi
+
+  # Belt and braces over the check above: every one of these reaches the CLI as
+  # environment, and the CLI prompts for whichever is empty rather than
+  # failing, so an empty value hangs a scripted run instead of ending it.
+  local missing=()
+  if [[ -z "${password}" ]]; then
+    missing+=("password (Secret Manager)")
+  fi
+  if [[ -z "${email}" ]]; then
+    missing+=("email (coder_admin_email in environments/dev.tfvars)")
+  fi
+  if [[ -z "${username}" ]]; then
+    missing+=("username (coder_admin_username in environments/dev.tfvars)")
+  fi
+
+  if ((${#missing[@]} > 0)); then
+    echo "Cannot create the owner -- missing:" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+
   echo "Creating owner '${username}' <${email}> at ${url}"
 
   # Exported for this call alone. CODER_FIRST_USER_TRIAL is set explicitly
   # because the CLI prompts for it when unset, which hangs a scripted run.
   CODER_FIRST_USER_EMAIL="${email}" \
     CODER_FIRST_USER_USERNAME="${username}" \
-    CODER_FIRST_USER_PASSWORD="$(password "${project}")" \
+    CODER_FIRST_USER_PASSWORD="${password}" \
     CODER_FIRST_USER_TRIAL="false" \
     coder login "${url}"
 

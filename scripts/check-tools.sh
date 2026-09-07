@@ -38,6 +38,28 @@ readonly OPTIONAL_TOOLS=(
   "docker:task workspace-image:mirror"
 )
 
+# `command -v docker` proves the client binary is installed and nothing more.
+# The client and the daemon are separate, and every mirror command talks to the
+# daemon -- so a stopped Docker Desktop reports as a present tool and then fails
+# at the first `docker buildx` call, several steps into coder:bootstrap.
+#
+# Warned rather than failed, like every other optional tool: nothing in
+# `task all` needs Docker, and the daemon can be started between here and the
+# mirror. task coder:bootstrap carries the matching precondition, which is where
+# a stopped daemon actually has to stop something.
+docker_daemon() {
+  if ! command -v docker >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if docker info >/dev/null 2>&1; then
+    printf '  ok      docker daemon\n'
+  else
+    printf '  WARN    docker is installed but its daemon is not running\n'
+    printf '          start it before task workspace-image:mirror or coder:bootstrap\n'
+  fi
+}
+
 main() {
   local missing=0 tool entry reason
 
@@ -60,6 +82,8 @@ main() {
       printf '  absent  %s (optional -- needed for %s)\n' "${tool}" "${reason}"
     fi
   done
+
+  docker_daemon
 
   if [[ "${missing}" -ne 0 ]]; then
     echo "Install the missing tools and re-run. task all needs all of them." >&2

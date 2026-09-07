@@ -25,6 +25,12 @@ readonly PASSWORD_SECRET="coder-admin-password"
 # The filter matches against the full resource path -- projects/N/secrets/ID --
 # even though --format prints the bare id, so the pattern anchors on the
 # trailing path segment. A leading ^ matches nothing at all.
+#
+# There is deliberately no --limit. gcloud applies --limit BEFORE --filter, so
+# --limit=1 keeps whichever secret sorts first in the project and then filters
+# that single candidate: coder-admin-email-* sorts ahead of
+# coder-admin-password-*, so the match silently disappears and the secret looks
+# absent while sitting in plain sight. Match first, take the head after.
 secret_id() {
   local project="$1" matches count
 
@@ -54,8 +60,12 @@ secret_id() {
 has_version() {
   local project="$1" id="$2" versions
 
+  # No --limit, for the reason given on secret_id above: gcloud applies it
+  # before the filter, so --limit=1 would test only the newest version and
+  # report "no version" whenever that one happens to be disabled or destroyed
+  # while an enabled one survives beneath it.
   versions="$(gcloud secrets versions list "${id}" --project "${project}" \
-    --filter='state=enabled' --format='value(name)' --limit=1 2>/dev/null || true)"
+    --filter='state=enabled' --format='value(name)' 2>/dev/null || true)"
 
   [[ -n "${versions}" ]]
 }
