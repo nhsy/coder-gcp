@@ -41,7 +41,7 @@ terraform one, so `task destroy -- --yes` hands `--yes` to terraform and fails. 
 `task --yes destroy`. Without it a prompted task cancels outright when stdin is not a terminal
 rather than running unattended, which is what keeps them out of scripts by accident.
 
-Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task cloudsql-status`, `task pod-wait`, `task coder:admin-password`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task cloudsql-status`, `task pod-wait`, `task coder:admin-password`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`, `task gpu-quota`, `task gpu-quota-request`.
 
 `task status` is the first thing to run against a deployment that is misbehaving. It composes the individual checks into one screen — delegation, certificate, Gateway objects, the database, the pods in both namespaces via `scripts/pod-health.sh`, and the public endpoint — and every section runs even when an earlier one fails, because the first failure is usually explained by a later line. It is a report, not a gate: it exits 0 regardless, so nothing can depend on it. `pod-health.sh` is the one part that judges rather than lists, and it treats Running-but-not-all-containers-ready as unhealthy — the case the `STATUS` column reads as fine.
 
@@ -322,7 +322,9 @@ retries.
 **Quota is the first failure and is not a code fault.** The metric is `GPUS_PER_GPU_FAMILY`
 (`compute.googleapis.com/gpus_per_gpu_family`) with `gpu_family:NVIDIA_RTX_PRO_6000` as a
 *dimension*, not a metric name of its own — searching the console for the family finds nothing.
-It starts at **zero**, and `GPUS_ALL_REGIONS` applies globally on top. A build rejected
+It starts at **zero**, and `GPUS_ALL_REGIONS` applies globally on top. `task gpu-quota` reports it
+and whether the project is eligible to ask; `task gpu-quota-request` files the increase, behind a
+prompt because a quota preference cannot be deleted once created. A build rejected
 naming the family is a quota grant.
 
 #### The pod path

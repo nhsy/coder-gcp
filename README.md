@@ -123,6 +123,31 @@ with 96 GB of VRAM — and three things about it are worth knowing before creati
   The metric is **`GPUS_PER_GPU_FAMILY`**, with the family as a *dimension* — it will not be found
   by searching the console for `NVIDIA_RTX_PRO_6000` as a metric name. The global
   `GPUS_ALL_REGIONS` applies as well. Both are increase requests rather than settings.
+
+  Two tasks cover it:
+
+  ```bash
+  task gpu-quota                  # current limit, whether you may ask, any pending request
+  task gpu-quota-request          # file the increase -- one GPU, which is what one VM needs
+  task gpu-quota-request -- 2     # or a different count
+  ```
+
+  Run `task gpu-quota` first. `increase eligible : True` means the request is worth filing; an
+  `ineligibilityReason` of `NOT_ENOUGH_USAGE_HISTORY` or `NO_VALID_BILLING_ACCOUNT` means it is
+  not, and no amount of retrying changes that. After filing, the same task shows the request's
+  preferred against granted value — **a request is not a grant**, and going from zero on a recently
+  released GPU family is reviewed rather than auto-approved.
+
+  `gpu-quota-request` prompts, because a quota preference **cannot be deleted** once created —
+  Google does not support it — so there is no undo. It files exactly what the console's
+  **Edit quota** files; neither route is privileged. If it stalls, quote the request's `traceId` in
+  a support case.
+
+  **Deliberately not Terraform.** `google_cloud_quotas_quota_preference` does exist in the pinned
+  provider, but a green apply means the request was *filed*, not granted — `granted_value` stays 0
+  while `reconciling` is true — and its delete is a no-op, since Google does not support deleting a
+  quota preference at all. A resource that reports success for something that has not happened and
+  cannot be destroyed does not belong in the graph.
 - **It shares `europe-west1-b` with everything else**, so nothing about the network, the
   identity or the failure domain differs from a plain `gce` workspace. `g4-standard-48` is offered
   in both `-b` and `-c` — checked against the API, since the GPU locations page lists only `-c` and
