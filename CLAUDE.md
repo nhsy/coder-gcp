@@ -12,7 +12,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 
 | Command | Purpose |
 |---|---|
-| `task setup` | One-time setup: dependency checks and the bootstrap Google APIs. Idempotent, and the first step of `task all`. `terraform init` comes from `tf-init`, which every phase task already pulls in through `validate`; commit hooks are `task pre-commit-install`. Both deliberately separate. |
+| `task setup` | One-time setup: dependency checks and the bootstrap Google APIs. Idempotent, and the first step of `task all`. `terraform init` comes from `tf-init`, which every phase task already pulls in through `validate` — deliberately separate. |
 | `task all` | The whole deployment. Stops at the registrar step on a fresh domain; run it again after delegating. |
 | `task status` | Health of a running deployment in one screen. A report, not a gate — always exits 0. |
 | `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, all three templates. Outside `task all`. |
@@ -53,7 +53,7 @@ as absent and names the task it blocks. Four entries repay a second look:
 
 - **`dig` is required**, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply — so a missing `dig` stops `task all` midway rather than at the preflight.
 - **`kubectl` and `helm` are not.** The `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary. `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud`, which is not the same as needing `kubectl` installed.
-- **`git` and `pre-commit` gate commits, not applies**, so they are optional and `task pre-commit-install` skips with a message rather than failing. It is **not** part of `task setup`: setup is on the path of `task all`, and a deploy that installs commit hooks as a side effect of standing up infrastructure has contributor tooling on the deployment path. Contributors run it once per clone — `task setup` names it on completion so it is prompted rather than assumed.
+- **`git` and `pre-commit` gate commits, not applies**, so they are optional and reported as absent rather than fatal. `task setup` does not register the hooks: setup is on the path of `task all`, and a deploy that installs commit hooks as a side effect of standing up infrastructure has contributor tooling on the deployment path.
 - **`docker` is checked twice, and the second check is the one that matters.** `command -v docker` proves only that the client binary exists, and the client is a separate program from the daemon every mirror command talks to — so a stopped Docker Desktop passes the presence test and then fails at the first `docker buildx` call. `check-tools.sh` therefore also runs `docker info` and warns, non-fatally; `coder:bootstrap`'s precondition is where a stopped daemon actually has to stop something.
 
 ### Bootstrapping the owner account

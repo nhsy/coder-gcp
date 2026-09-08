@@ -556,7 +556,7 @@ Every other API in [§2](#2-project-and-identity) is declared in `modules/prereq
 
 All are set `disable_on_destroy = false`, so tearing down the lab does not disable services other work in the project may depend on.
 
-This and the environment checks in `task deps` are the whole of `task setup`. It deliberately does not run `terraform init` — every phase task reaches `tf-init` through `validate`, so a phase initialises whether or not setup ran — and it does not install the commit hooks, because setup is on the path of `task all` and a deploy has no business registering git hooks. `task pre-commit-install` is separate and run once per clone.
+This and the environment checks in `task deps` are the whole of `task setup`. It deliberately does not run `terraform init` — every phase task reaches `tf-init` through `validate`, so a phase initialises whether or not setup ran — and it does not install the commit hooks, because setup is on the path of `task all` and a deploy has no business registering git hooks.
 
 ---
 

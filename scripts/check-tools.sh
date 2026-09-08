@@ -19,9 +19,8 @@
 #   stops `task all` in the middle rather than at the preflight.
 #
 # git and pre-commit are contributor tooling rather than deployment tooling:
-# they gate commits, not applies. `task setup` skips hook installation when
-# pre-commit is absent rather than failing, so `task all` runs on a machine
-# that only has the deployment tools.
+# they gate commits, not applies. Both are reported as absent rather than
+# failing, so `task all` runs on a machine that only has the deployment tools.
 #
 set -euo pipefail
 
@@ -31,8 +30,8 @@ readonly REQUIRED_TOOLS=(terraform gcloud dig)
 readonly OPTIONAL_TOOLS=(
   "kubectl:task status, coder:logs, gateway-status"
   "helm:task test:all"
-  "git:task pre-commit-install"
-  "pre-commit:task pre-commit-install and the commit hooks"
+  "git:the commit hooks"
+  "pre-commit:the commit hooks"
   "shellcheck:task lint and the shellcheck commit hook"
   "coder:task coder:bootstrap and the coder: tasks"
   "docker:task workspace-image:mirror"

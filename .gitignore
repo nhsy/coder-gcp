@@ -28,6 +28,11 @@ modules/*/.terraform.lock.hcl
 .ssh
 .tmp
 
+# Runtime scratch from the coder provider. `terraform init`/`validate` in a
+# template directory starts a pprof listener and leaves a .coder/ holding a
+# unix socket -- transient, machine-local, and not something git can store.
+.coder/
+
 # Terraform state
 **/terraform.tfstate.d/*
 *.tfstate

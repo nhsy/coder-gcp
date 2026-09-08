@@ -67,8 +67,6 @@ tasks:
           echo "Setup complete for project {{.PROJECT}} in {{.REGION}}."
           echo "Next: task all -- it stops at the registrar step, prints the"
           echo "nameservers to delegate, and carries on once they resolve."
-          echo
-          echo "Contributing? task pre-commit-install registers the commit hooks."
         silent: true
 
   deps:
@@ -903,21 +901,6 @@ tasks:
   ###
   # Quality gates
   ###
-  # Run this once per clone before your first commit. Deliberately NOT part of
-  # `task setup`: setup is on the path of `task all`, so a deploy would other-
-  # wise install commit hooks as a side effect of standing up infrastructure --
-  # contributor tooling leaking into the deployment path. The skip when
-  # pre-commit is absent stays, so calling it on a machine that only deploys
-  # reports rather than fails.
-  pre-commit-install:
-    desc: Install the git pre-commit hooks. Skipped if pre-commit is not installed
-    cmd: |
-      if ! command -v pre-commit >/dev/null 2>&1; then
-        echo "  skip    pre-commit is not installed -- commit hooks not registered"
-        exit 0
-      fi
-      pre-commit install
-
   pre-commit:
     desc: Run all pre-commit hooks against every file
     cmd: pre-commit run --all-files
