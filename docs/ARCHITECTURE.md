@@ -449,7 +449,9 @@ Two data sources in `modules/prereqs` (`google_project`, `google_compute_zones`)
 
 ### The sequence in practice
 
-`task prereqs` → register the nameservers at the registrar → `task all` → `task coder:bootstrap`.
+`task setup` → `task prereqs` → register the nameservers at the registrar → `task all` → `task coder:bootstrap`.
+
+`task setup` leads because a fresh project cannot skip it: it is the only thing that runs the API bootstrap below, and starting at `task prereqs` on a new project fails with `SERVICE_DISABLED` on a configuration that is entirely correct. It is idempotent and `task all` runs it again as its own first step, so the two entry points agree.
 
 `task all` is `setup`, `prereqs`, `delegation-wait`, `infra`, `apply`, `pod-wait`, `armor-wait`, `curl-check`. It has no `k8s` step: by the time it reaches `apply` the cluster exists, so the untargeted graph covers `module.k8s` along with the rest.
 
@@ -507,7 +509,11 @@ Two further changes are benign here. `google_container_cluster.logging_config.en
 | `cloudresourcemanager.googleapis.com` | Required to read and modify project configuration |
 | `compute.googleapis.com` | Enablement propagates slowly; the most common first-run failure |
 
-Every other API in [§2](#2-project-and-identity) is declared in `modules/prereqs.var.services` and enabled by Terraform. The Taskfile deliberately does not duplicate that list, so the two cannot drift. All are set `disable_on_destroy = false`, so tearing down the lab does not disable services other work in the project may depend on.
+Every other API in [§2](#2-project-and-identity) is declared in `modules/prereqs.var.services` and enabled by Terraform. The Taskfile deliberately does not duplicate that list, so the two cannot drift.
+
+All are set `disable_on_destroy = false`, so tearing down the lab does not disable services other work in the project may depend on.
+
+This and the environment checks in `task deps` are the whole of `task setup`. It deliberately does not run `terraform init` — every phase task reaches `tf-init` through `validate`, so a phase initialises whether or not setup ran — and it does not install the commit hooks, because setup is on the path of `task all` and a deploy has no business registering git hooks. `task pre-commit-install` is separate and run once per clone.
 
 ---
 

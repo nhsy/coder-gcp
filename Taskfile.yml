@@ -52,7 +52,7 @@ tasks:
   # Standard interface
   ###
   setup:
-    desc: One-time setup -- dependency checks, bootstrap APIs, hooks, provider init
+    desc: One-time setup -- dependency checks and the bootstrap Google APIs
     cmds:
       - task: deps
       # Inlined rather than its own task: it has one caller, and the bootstrap
@@ -62,13 +62,13 @@ tasks:
       # cloudresourcemanager and compute are turned on here with gcloud first.
       # The script is the authority on that list; do not restate it.
       - cmd: ./scripts/enable-apis.sh {{.PROJECT}}
-      - task: pre-commit-install
-      - task: tf-init
       - cmd: |
           echo
           echo "Setup complete for project {{.PROJECT}} in {{.REGION}}."
           echo "Next: task all -- it stops at the registrar step, prints the"
           echo "nameservers to delegate, and carries on once they resolve."
+          echo
+          echo "Contributing? task pre-commit-install registers the commit hooks."
         silent: true
 
   deps:
@@ -77,9 +77,11 @@ tasks:
       - ./scripts/check-tools.sh
       - ./scripts/check-auth.sh {{.PROJECT}}
 
-  # Provider/module init only. Read-only tasks depend on this rather than on
-  # `setup`, which would otherwise enable APIs and install hooks as a side
-  # effect of running `task plan`.
+  # Provider/module init only, and the sole route to `terraform init` -- which
+  # is why `setup` does not call it. Everything that needs an initialised
+  # working directory reaches it as a dependency instead, so `task plan` on a
+  # fresh clone initialises without also enabling APIs and checking cloud
+  # credentials as a side effect of wanting to read a plan.
   #
   # `run: once` because every phase task carries deps: [validate], and validate
   # carries deps: [tf-init]. Task's default is run: always, and it collapses a
@@ -801,9 +803,12 @@ tasks:
   ###
   # Quality gates
   ###
-  # Skipped rather than fatal when pre-commit is absent. It is a commit gate,
-  # not a deployment dependency, and `task setup` is on the path of `task all`:
-  # failing here would stop a deploy over tooling the deploy never uses.
+  # Run this once per clone before your first commit. Deliberately NOT part of
+  # `task setup`: setup is on the path of `task all`, so a deploy would other-
+  # wise install commit hooks as a side effect of standing up infrastructure --
+  # contributor tooling leaking into the deployment path. The skip when
+  # pre-commit is absent stays, so calling it on a machine that only deploys
+  # reports rather than fails.
   pre-commit-install:
     desc: Install the git pre-commit hooks. Skipped if pre-commit is not installed
     cmd: |
