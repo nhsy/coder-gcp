@@ -37,13 +37,13 @@ variable "gke_cluster_name" {
   default     = "coder"
 }
 
-variable "subnet_cidr" {
+variable "gke_subnet_cidr" {
   description = "Primary CIDR range for the GKE node subnet"
   type        = string
   default     = "10.64.0.0/22"
 }
 
-variable "pods_cidr" {
+variable "gke_pods_cidr" {
   description = "Secondary CIDR range for GKE pods. Sized for workspace density"
   type        = string
   default     = "10.80.0.0/17"
@@ -55,7 +55,7 @@ variable "workspace_subnet_cidr" {
   default     = "10.68.0.0/22"
 }
 
-variable "services_cidr" {
+variable "gke_services_cidr" {
   description = "Secondary CIDR range for GKE services"
   type        = string
   default     = "10.65.0.0/22"

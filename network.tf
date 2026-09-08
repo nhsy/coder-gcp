@@ -13,7 +13,7 @@ module "network" {
   subnets = {
     gke = {
       subnet_name               = local.gke_subnet_name
-      subnet_cidr               = var.subnet_cidr
+      subnet_cidr               = var.gke_subnet_cidr
       subnet_region             = var.region
       subnet_private_access     = "true"
       subnet_flow_logs          = "true"
@@ -21,8 +21,8 @@ module "network" {
       subnet_flow_logs_sampling = 0.5
       subnet_flow_logs_metadata = "INCLUDE_ALL_METADATA"
       secondary_ranges = {
-        "coder-pods"     = var.pods_cidr
-        "coder-services" = var.services_cidr
+        "coder-pods"     = var.gke_pods_cidr
+        "coder-services" = var.gke_services_cidr
       }
     }
     # GCE workspaces from the gce template. Separate from the GKE
