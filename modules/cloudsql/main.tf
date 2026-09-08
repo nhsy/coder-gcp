@@ -121,8 +121,15 @@ resource "google_sql_database_instance" "default" {
       # which is stable today only because there is exactly one.
       allocated_ip_range = google_compute_global_address.psa[0].name
 
-      enable_private_path_for_google_cloud_services = true
-      ssl_mode                                      = "ENCRYPTED_ONLY"
+      # enable_private_path_for_google_cloud_services is likewise absent, and
+      # left at the API default of false rather than stated. It opens a path to
+      # the instance for other Google Cloud services in the project -- BigQuery
+      # federated queries, Vertex AI -- reached through Google's own
+      # infrastructure rather than the peering above, so it would quietly
+      # contradict the sentence before it. Nothing here uses it, and an access
+      # path nothing uses is surface without benefit. Turn it on the day
+      # something needs it.
+      ssl_mode = "ENCRYPTED_ONLY"
     }
   }
 
