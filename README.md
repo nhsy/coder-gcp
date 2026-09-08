@@ -228,14 +228,16 @@ Docker is optional on the same terms. `task workspace-image:mirror` is the one t
 
 ### Provider versions
 
-| Provider | Constraint | Locked |
-|---|---|---|
-| `hashicorp/google` | `~> 8.0` | 8.1.0 |
-| `hashicorp/google-beta` | `~> 8.0` | 8.1.0 |
-| `hashicorp/kubernetes` | `~> 3.0` | 3.2.1 |
-| `hashicorp/helm` | `~> 3.0` | 3.3.0 |
-| `hashicorp/http` | `~> 3.4` | 3.6.1 |
-| `hashicorp/random` | `~> 3.6` | 3.9.0 |
-| `coder/coder` | `~> 2.0` | workspace template only |
+| Provider | Constraint |
+|---|---|
+| `hashicorp/google` | `~> 8.0` |
+| `hashicorp/google-beta` | `~> 8.0` |
+| `hashicorp/kubernetes` | `~> 3.0` |
+| `hashicorp/helm` | `~> 3.0` |
+| `hashicorp/http` | `~> 3.4` |
+| `hashicorp/random` | `~> 3.6` |
+| `coder/coder` | `~> 2.0` |
 
-All are current major versions. The breaking changes these constraints imply, and how the code accommodates them, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).
+All are current major versions. `coder/coder` is used by the workspace templates only, never by the root graph. The breaking changes these constraints imply, and how the code accommodates them, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).
+
+**The constraint is all there is.** `.terraform.lock.hcl` is gitignored everywhere, so `terraform init` resolves afresh within these ranges on each machine and two machines can land on different patch versions. `terraform version` reports what a given checkout actually resolved, and is the thing to compare when a plan differs for no visible reason.

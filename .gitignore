@@ -1,21 +1,33 @@
 # Local .terraform directories
 **/.terraform/*
 
-# NOTE: the root .terraform.lock.hcl is intentionally NOT ignored. It pins the
-# resolved provider versions (google 8.1.0, kubernetes 3.2.1) so every machine
-# and CI run gets the same ones rather than drifting within the ~> constraints.
+# Terraform lock files, all of them, everywhere -- root, child modules and
+# workspace templates alike. Treated as local artefacts rather than as
+# committed state.
 #
-# Child module lock files are a different matter: the terraform_validate
-# pre-commit hook runs `terraform init` inside each module, leaving lock files
-# that pin nothing meaningful. Those are artefacts.
-modules/*/.terraform.lock.hcl
-
-# Template lock files ARE committed. Coder caches providers per template version
-# from the lockfile in the pushed tar; without one every workspace build
-# re-downloads them, which measured at 14-22s of each build. They are generated
-# for linux_amd64 as well as the workstation's own platform, because coderd runs
-# the provisioner in-cluster -- a lockfile holding only darwin_arm64 hashes
-# fails provider verification there rather than merely missing the cache.
+# Two things this gives up, recorded because neither is obvious from the diff
+# that removed them and both will be felt before they are explained:
+#
+#   The root lock pinned the resolved provider versions, so machines and CI
+#   agreed on google 8.1.0 and kubernetes 3.2.1 rather than each resolving
+#   afresh within the ~> constraints. Version drift between two machines is now
+#   possible and will present as a plan that differs for no visible reason.
+#   Nothing records the versions that were pinned any more; `terraform version`
+#   on a given checkout is the only answer to what it actually resolved.
+#
+#   The template locks were read by coderd, which caches providers per template
+#   version from the lockfile in the pushed tar. Without one, every workspace
+#   build re-downloads them -- measured at 14-22s per build -- and the
+#   linux_amd64 hashes they carried mattered because coderd runs the
+#   provisioner in-cluster, where a lockfile holding only the workstation's
+#   platform fails provider verification outright rather than merely missing
+#   the cache. Absent a lockfile there is nothing to verify against, so the
+#   cost is the download rather than a failure.
+#
+# Regenerate a template's lock locally with:
+#   terraform -chdir=coder-templates/<name> providers lock \
+#     -platform=linux_amd64 -platform=darwin_arm64
+**/.terraform.lock.hcl
 
 # Working notes and development plans, not project documentation.
 # The as-built design lives in docs/ARCHITECTURE.md.

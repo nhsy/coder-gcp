@@ -160,7 +160,14 @@ tasks:
       # Provider caches, including the per-module ones the terraform_validate
       # pre-commit hook leaves behind.
       - find . -type d -name '.terraform' -prune -exec rm -rf {} +
-      - find ./modules -name '.terraform.lock.hcl' -delete
+      # Every lock file, not just the per-module ones. They are all gitignored
+      # artefacts now, so the narrower sweep would have left the root and the
+      # workspace template locks behind -- the two that actually take time to
+      # rebuild, and the only ones anyone would think to clean. tf-init
+      # regenerates the root on the next phase task; a template lock has to be
+      # regenerated deliberately, with the platform flags named in .gitignore,
+      # because coderd runs the provisioner on linux_amd64.
+      - find . -name '.terraform.lock.hcl' -delete
       - find . -name '*.tfplan' -delete
       - rm -rf .tmp
     ignore_error: true

@@ -520,17 +520,17 @@ Both teardown tasks open by dropping the Coder CLI session — `coder logout` de
 
 ### Provider versions
 
-All providers are pinned to current major versions and verified against the Terraform registry.
+All providers are constrained to current major versions and verified against the Terraform registry. The constraint is the whole of the pinning: `.terraform.lock.hcl` is gitignored, so each `terraform init` resolves within these ranges rather than reproducing a recorded version.
 
-| Provider | Constraint | Locked |
-|---|---|---|
-| `hashicorp/google` | `~> 8.0` | 8.1.0 |
-| `hashicorp/google-beta` | `~> 8.0` | 8.1.0 |
-| `hashicorp/kubernetes` | `~> 3.0` | 3.2.1 |
-| `hashicorp/helm` | `~> 3.0` | 3.3.0 |
-| `hashicorp/http` | `~> 3.4` | 3.6.1 |
-| `hashicorp/random` | `~> 3.6` | 3.9.0 |
-| `coder/coder` | `~> 2.0` | workspace template only |
+| Provider | Constraint |
+|---|---|
+| `hashicorp/google` | `~> 8.0` |
+| `hashicorp/google-beta` | `~> 8.0` |
+| `hashicorp/kubernetes` | `~> 3.0` |
+| `hashicorp/helm` | `~> 3.0` |
+| `hashicorp/http` | `~> 3.4` |
+| `hashicorp/random` | `~> 3.6` |
+| `coder/coder` | `~> 2.0` — workspace templates only |
 
 Three breaking changes across the google 6 to 8 and kubernetes 2 to 3 jumps affect this configuration. All are already accommodated:
 
