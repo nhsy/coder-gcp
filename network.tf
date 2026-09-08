@@ -33,7 +33,7 @@ module "network" {
     # no external IP, so without it every *.googleapis.com call would leave
     # through Cloud NAT and return over the public internet, burning NAT port
     # allocations that the GKE nodes and every workspace pod also draw on. It
-    # does not cover the Coder agent's own registration: coder.example.com resolves
+    # does not cover the Coder agent's own registration: the Coder URL resolves
     # to the load balancer's public address, so that still hairpins out through
     # NAT and back past Cloud Armor, which is why the NAT addresses have to stay
     # on the allowlist.
