@@ -39,7 +39,7 @@ locals {
   base_admin_cidrs = concat([local.management_ip], local.nat_cidrs)
 
   # Consumed by module.gke -> master_authorized_networks_config
-  management_authorized_cidrs = concat(local.base_admin_cidrs, var.authorized_networks)
+  management_authorized_cidrs = concat(local.base_admin_cidrs, var.gke_authorized_networks)
 
   # Consumed by module.k8s -> google_compute_security_policy
   coder_allowed_cidrs = concat(local.base_admin_cidrs, var.coder_client_cidrs)

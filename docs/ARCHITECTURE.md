@@ -83,7 +83,7 @@ Both allowlists derive from one expression in `main.tf`:
 ```hcl
 base_admin_cidrs            = concat([local.management_ip], local.nat_cidrs)
 coder_allowed_cidrs         = concat(local.base_admin_cidrs, var.coder_client_cidrs)
-management_authorized_cidrs = concat(local.base_admin_cidrs, var.authorized_networks)
+management_authorized_cidrs = concat(local.base_admin_cidrs, var.gke_authorized_networks)
 ```
 
 **Rule ordering matters.** Cloud Armor stops at the first rule whose match succeeds, so a rule matching `*` with `conform_action = "allow"` placed above the default deny would admit every source and leave the deny unreachable — an allowlist that enforces nothing. Ingress is confined to the allowlist, which is what bounds exposure here.

@@ -79,7 +79,7 @@ variable "nat_ip_count" {
   default     = 2
 }
 
-variable "authorized_networks" {
+variable "gke_authorized_networks" {
   description = "Additional CIDRs permitted to reach the GKE control plane, on top of the operator IP and the Cloud NAT addresses"
   type        = list(string)
   default     = []
