@@ -399,7 +399,13 @@ variable "cloudsql_tier" {
 variable "cloudsql_availability_type" {
   description = "ZONAL for a single-zone instance, REGIONAL for a synchronous standby in a second zone. REGIONAL is the production shape and roughly doubles the cost"
   type        = string
-  default     = "ZONAL"
+
+  # ZONAL is not only the cheaper choice, it is the only valid one at the tier
+  # coder_edition = "community" selects. A shared-core instance such as
+  # db-g1-small cannot take a REGIONAL standby and is excluded from the Cloud SQL
+  # SLA outright, so raising this alone fails at apply rather than at plan.
+  # Move coder_edition to premium first, or set cloudsql_tier to a dedicated core.
+  default = "ZONAL"
 }
 
 variable "cloudsql_disk_size" {
