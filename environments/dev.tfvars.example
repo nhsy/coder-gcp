@@ -30,12 +30,6 @@ project = "my-project-id"
 # else.
 dns_domain = "coder.example.com"
 
-# Drives the coderd replica count -- community is one replica, premium three --
-# and with it the Cloud SQL machine type, since three replicas put three times
-# the provisioner load on the database. Set coder_replicas or cloudsql_tier to
-# override either pairing independently.
-coder_edition = "community"
-
 # The initial Coder owner, created by task coder:init. The matching password is
 # generated into Secret Manager by task coder:admin-secrets and never lives here.
 coder_admin_email    = "you@example.com"

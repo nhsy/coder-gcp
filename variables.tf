@@ -192,7 +192,14 @@ variable "coder_chart_version" {
 variable "coder_edition" {
   description = "Coder edition this deployment is licensed for. Drives the coderd replica count, because running more than one replica usefully depends on licensed coordination"
   type        = string
-  default     = "community"
+
+  # It also picks the Cloud SQL machine type, one layer down: three replicas put
+  # three times the provisioner load on the database, so the tier follows the
+  # edition through cloudsql_tier_by_edition. The two pairings are overridable
+  # independently -- coder_replicas for the count, cloudsql_tier for the machine
+  # type -- and both are null by default so the edition decides unless told
+  # otherwise.
+  default = "community"
 
   validation {
     condition     = contains(["community", "premium"], var.coder_edition)
