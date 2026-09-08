@@ -191,7 +191,9 @@ Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackend
 
 ### Node pools are one map variable
 
-`var.node_pools` in `environments/dev.tfvars` drives everything. `prereqs.tf:9` derives `node_pool_names = keys(var.node_pools)`, `modules/prereqs` does `for_each` over that to create one service account and its IAM bindings per pool, and `modules/gke` looks the identity up by the same key. **Adding a pool is a tfvars-only change** — no module code.
+`var.node_pools` drives everything. `prereqs.tf:9` derives `node_pool_names = keys(var.node_pools)`, `modules/prereqs` does `for_each` over that to create one service account and its IAM bindings per pool, and `modules/gke` looks the identity up by the same key. **Adding a pool is a variable change** — no module code.
+
+**The lab pools are the variable's `default` in `variables.tf`, not a tfvars entry**, which is why `environments/dev.tfvars` does not mention them. That follows the other 38 variables: only `project` and `dns_domain` have no sensible default, and the pools are the same two machines for everyone running this lab. The cost is that the map has no partial override — changing one pool means restating both in a tfvars, copied from the default — and that is the trade accepted for a tfvars that is otherwise five lines of genuinely per-deployment values.
 
 Per-pool identities exist because `service_account` is immutable on `google_container_node_pool`: adopting them later would force replacement of every pool. Roles are identical across pools today; the split buys audit attribution and the ability to diverge without a rebuild.
 

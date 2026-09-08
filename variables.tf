@@ -120,6 +120,67 @@ variable "node_pools" {
       effect = string
     })), [])
   }))
+
+  # Demo lab sizing. node_count is per zone on a regional cluster, so the control
+  # pool below is three nodes -- one in each zone. Set node_locations to a single
+  # zone to collapse it to one node and drop idle cost to roughly a third.
+  default = {
+    # Deliberately untainted. Both pools carrying a taint leaves the GKE managed
+    # addons -- kube-dns, metrics-server, konnectivity-agent, l7-default-backend --
+    # unschedulable, because they only tolerate CriticalAddonsOnly and
+    # components.gke.io/gke-managed-components. remove_default_node_pool deletes
+    # the one untainted pool they would otherwise land on, so control has to host
+    # them. coderd and postgres are still pinned here by the coder.com/pool
+    # nodeSelector, which is what actually places them; the taint was only ever
+    # belt-and-braces.
+    control = {
+      # e2-standard-4, not -2. GKE's managed addons all land here (see above), and
+      # on a 2-core node they leave under 250m free -- less than PostgreSQL asks
+      # for. Because the database's PVC pins it to one zone, it only takes both
+      # kube-dns replicas landing on that zone's node for PostgreSQL to go
+      # Pending, coderd to fail readiness, and the load balancer to answer every
+      # request with 503 "unconditional drop overload".
+      machine_type = "e2-standard-4"
+      node_count   = 1
+      disk_size_gb = 100
+      labels       = { "coder.com/pool" = "control" }
+    }
+
+    workspaces = {
+      # e2-standard-4, not -2: the workspace template offers up to 4 CPU / 8 GiB
+      # as pod limits, which a 2-core / 8 GiB node cannot honour -- ~1.7 vCPU and
+      # ~5.5 GiB remain after GKE reservations and DaemonSets.
+      machine_type = "e2-standard-4"
+
+      # One warm node, so the first workspace of the day skips the ~85s node boot
+      # and the ~23s pull of codercom/enterprise-base. A second concurrent
+      # workspace still pays it, since the pool has to grow again to host it.
+      #
+      # min_count and max_count are PER ZONE, exactly as node_count is. Without
+      # node_locations this pool spans all three, so min_count = 1 would mean
+      # three idle e2-standard-4s rather than one -- roughly $300 a month against
+      # $100. Pinning the pool to one zone is what makes the warm node singular.
+      #
+      # Pinning is right on its own merits. coder-workspace-ssd binds
+      # WaitForFirstConsumer, so each home volume is created in whichever zone the
+      # pod first landed in and is stuck there. Across a multi-zone pool a
+      # restarted workspace can have its node scaled up in the wrong zone and sit
+      # unschedulable against its own disk. One zone removes that class of
+      # failure; the cost is that a zone outage takes the workspaces with it.
+      #
+      # The zone itself comes from data.google_compute_zones, not from here, so
+      # changing var.region does not leave a stale zone name behind. Set
+      # node_locations instead to choose a specific one.
+      single_zone = true
+      min_count   = 1
+      max_count   = 3
+
+      disk_size_gb = 100
+      max_pods     = 32
+      labels       = { "coder.com/pool" = "workspace" }
+      taints       = [{ key = "workload", value = "workspace", effect = "NO_SCHEDULE" }]
+    }
+  }
 }
 
 variable "coder_chart_version" {

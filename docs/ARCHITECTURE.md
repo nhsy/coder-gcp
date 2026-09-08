@@ -44,7 +44,7 @@ Service accounts are created in `modules/prereqs`. No service account keys exist
 
 ### One node identity per pool
 
-Node service accounts are created with `for_each` over the `node_pools` keys, so adding a pool to `dev.tfvars` creates its identity automatically and `modules/gke` looks it up by the same key.
+Node service accounts are created with `for_each` over the `node_pools` keys, so adding a pool creates its identity automatically and `modules/gke` looks it up by the same key.
 
 The roles are **identical across pools today** — they are the standard set a GKE node needs to function, so this is not privilege reduction, and it would be misleading to present it as such. What it buys is:
 
@@ -161,7 +161,7 @@ A newly created zone is authoritative for nothing until its nameservers are regi
 
 ### Node pools
 
-Both pools come from one `google_container_node_pool` resource driven by `for_each = var.node_pools`. Changing a machine type, or adding a provisioner or GPU pool, is a `tfvars` edit with no HCL change.
+Both pools come from one `google_container_node_pool` resource driven by `for_each = var.node_pools`, whose `default` in `variables.tf` carries the lab's two pools. Changing a machine type, or adding a provisioner or GPU pool, is a variable change with no resource code touched — either by editing that default or by overriding the whole map in a tfvars, since a `map(object)` has no partial override.
 
 | Pool | Machine | Nodes | Taint / label |
 |---|---|---|---|
@@ -567,7 +567,7 @@ This and the environment checks in `task deps` are the whole of `task setup`. It
 | Cloud SQL, regional HA, private IP | Private-IP Cloud SQL at lab sizing (`ZONAL`, no PITR); `database_mode = "in-cluster"` falls back to PostgreSQL via Helm | Only the HA sizing diverges — `REGIONAL` with PITR is a tfvars edit. The in-cluster mode is retained as a no-cost path, not as the default |
 | `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
 | 3 node pools incl. provisioner, optional GPU | 2 pools | External provisioners need a Premium licence |
-| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a tfvars change |
+| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a variable change |
 | `coderd` 3 x (2 vCPU, 8 GB) | 1 x (500m, 2Gi) | Fits the lab machine type |
 | GKE Ingress + `BackendConfig` | Gateway API + `GCPBackendPolicy` | Modern path; carries the same timeout and Cloud Armor settings |
 | Pre-existing DNS zone | Zone created by this stack | Self-contained; adds the NS delegation gate |

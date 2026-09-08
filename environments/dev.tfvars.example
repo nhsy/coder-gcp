@@ -5,19 +5,24 @@
 #   cp environments/dev.tfvars.example environments/my-lab.tfvars
 #   task all TFVARS=environments/my-lab.tfvars
 #
-# It mirrors environments/dev.tfvars, with the four deployment-specific values
-# replaced by placeholders. Everything below them is lab sizing that applies
-# unchanged, and the comments are the reasoning rather than decoration -- read
-# the one above a value before changing it.
+# Copy it to environments/dev.tfvars and edit the three placeholders: project,
+# dns_domain and coder_admin_email. Everything else here is lab sizing that
+# applies unchanged, and the comments are the reasoning rather than decoration --
+# read the one above a value before changing it.
+#
+# Anything not set here falls back to the default in variables.tf, which is
+# where the node pools live: they are the same two machines for every lab, so
+# they are a default rather than something to paste into each tfvars. Overriding
+# them means restating the whole node_pools map, since a map has no partial
+# override -- copy the default and edit it.
 #
 # Nothing here is secret. The Coder owner's password and the database password
 # are both generated into Secret Manager and never appear in a tfvars file.
 ###
 
-# Required, no defaults. project and dns_domain have no sensible fallback, and
-# terraform will refuse to plan without them.
+# The only two variables with no default: neither has a sensible fallback, and
+# terraform will refuse to plan without them. region defaults to europe-west1.
 project = "my-project-id"
-region  = "europe-west1"
 
 # The zone this deployment creates and you delegate to at your registrar. Coder
 # is served from the apex and workspace apps from the wildcard, so the whole
@@ -92,64 +97,3 @@ cloudsql_psa_prefix_length = 22
 # a floating tag would change the database client under a running control plane
 # on the next pod reschedule.
 cloudsql_proxy_image = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.25.4"
-
-# Demo lab sizing. node_count is per zone on a regional cluster, so the control
-# pool below is three nodes -- one in each zone. Set node_locations to a single
-# zone to collapse it to one node and drop idle cost to roughly a third.
-node_pools = {
-  # Deliberately untainted. Both pools carrying a taint leaves the GKE managed
-  # addons -- kube-dns, metrics-server, konnectivity-agent, l7-default-backend --
-  # unschedulable, because they only tolerate CriticalAddonsOnly and
-  # components.gke.io/gke-managed-components. remove_default_node_pool deletes
-  # the one untainted pool they would otherwise land on, so control has to host
-  # them. coderd and postgres are still pinned here by the coder.com/pool
-  # nodeSelector, which is what actually places them; the taint was only ever
-  # belt-and-braces.
-  control = {
-    # e2-standard-4, not -2. GKE's managed addons all land here (see above), and
-    # on a 2-core node they leave under 250m free -- less than PostgreSQL asks
-    # for. Because the database's PVC pins it to one zone, it only takes both
-    # kube-dns replicas landing on that zone's node for PostgreSQL to go
-    # Pending, coderd to fail readiness, and the load balancer to answer every
-    # request with 503 "unconditional drop overload".
-    machine_type = "e2-standard-4"
-    node_count   = 1
-    disk_size_gb = 100
-    labels       = { "coder.com/pool" = "control" }
-  }
-
-  workspaces = {
-    # e2-standard-4, not -2: the workspace template offers up to 4 CPU / 8 GiB
-    # as pod limits, which a 2-core / 8 GiB node cannot honour -- ~1.7 vCPU and
-    # ~5.5 GiB remain after GKE reservations and DaemonSets.
-    machine_type = "e2-standard-4"
-
-    # One warm node, so the first workspace of the day skips the ~85s node boot
-    # and the ~23s pull of codercom/enterprise-base. A second concurrent
-    # workspace still pays it, since the pool has to grow again to host it.
-    #
-    # min_count and max_count are PER ZONE, exactly as node_count is. Without
-    # node_locations this pool spans all three, so min_count = 1 would mean
-    # three idle e2-standard-4s rather than one -- roughly $300 a month against
-    # $100. Pinning the pool to one zone is what makes the warm node singular.
-    #
-    # Pinning is right on its own merits. coder-workspace-ssd binds
-    # WaitForFirstConsumer, so each home volume is created in whichever zone the
-    # pod first landed in and is stuck there. Across a multi-zone pool a
-    # restarted workspace can have its node scaled up in the wrong zone and sit
-    # unschedulable against its own disk. One zone removes that class of
-    # failure; the cost is that a zone outage takes the workspaces with it.
-    #
-    # The zone itself comes from data.google_compute_zones, not from here, so
-    # changing var.region does not leave a stale zone name behind. Set
-    # node_locations instead to choose a specific one.
-    single_zone = true
-    min_count   = 1
-    max_count   = 3
-
-    disk_size_gb = 100
-    max_pods     = 32
-    labels       = { "coder.com/pool" = "workspace" }
-    taints       = [{ key = "workload", value = "workspace", effect = "NO_SCHEDULE" }]
-  }
-}
