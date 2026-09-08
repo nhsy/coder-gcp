@@ -85,11 +85,7 @@ coder_allowed_cidrs         = concat(local.base_admin_cidrs, var.coder_client_ci
 management_authorized_cidrs = concat(local.base_admin_cidrs, var.authorized_networks)
 ```
 
-**The allowlist rule does not rate limit, deliberately.** It did — `throttle` at 100 req/min with `exceed_action = deny(429)` — and the reason it had to go is `enforce_on_key = "IP"`. Cloud Armor counts against the source address it observes, and everything inside the cluster arrives from the same handful of Cloud NAT addresses: `coderd`, every workspace agent and every in-cluster call to the public URL share a single key. A per-IP threshold is therefore a whole-cluster threshold, and ordinary use crosses it — a dashboard load with its websockets, or a `coder templates push`, is enough to start returning 429 to traffic that is already allowlisted. The observed failure was a template push dying with an empty error message after its Terraform plan had succeeded.
-
-Restoring a limit means keying on something that distinguishes callers, not raising the number; the NAT hairpin makes the source address useless as an identity. Ingress is already confined to the allowlist, which is what bounds exposure here.
-
-The rule ordering still matters for the same reason it always did. Cloud Armor stops at the first rule whose match succeeds, so any future throttle matching `*` with `conform_action = "allow"` would admit every source under the threshold and leave the default deny unreachable — an allowlist that enforces nothing.
+**Rule ordering matters.** Cloud Armor stops at the first rule whose match succeeds, so a rule matching `*` with `conform_action = "allow"` placed above the default deny would admit every source and leave the deny unreachable — an allowlist that enforces nothing. Ingress is confined to the allowlist, which is what bounds exposure here.
 
 Omitting the NAT addresses produces a deployment that is reachable from a browser while agents silently fail to register — presenting as workspaces stuck starting rather than as an access-control error.
 

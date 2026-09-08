@@ -322,8 +322,6 @@ Gateway API (not Ingress), fronted by Cloud Armor, with Certificate Manager for 
 
 `task gateway-check` is the outside-in counterpart, proving public DNS, TLS and the management-IP allowlist from your machine. **It reports two resolvers side by side, and the second is not another `dig`** — `dig` bypasses the operating system's stub resolver and its cache, so a name can `dig` cleanly and still fail in `curl`. Reporting only the public one makes the output contradict itself, listing a name as resolving and then failing to resolve it, which reads as a Gateway fault. A public answer with no local one is named as a stale local cache, with the flush command, rather than left as `curl`'s generic "could not resolve the host". See [§3](docs/ARCHITECTURE.md#static-nat-addresses-are-load-bearing) for the mechanism.
 
-**The Cloud Armor rule allows, it does not throttle.** A 100 req/min `enforce_on_key = "IP"` limit used to sit on the allowlist rule and was removed: the NAT hairpin means the whole cluster shares one source address, so a per-IP threshold is a whole-cluster threshold that ordinary use crosses. It surfaced as 429s and as `coder templates push` failing with an empty error after a successful plan. Any future limit needs a key that distinguishes callers.
-
 The static global address and the A records that resolve to it live in `modules/prereqs`, not with the Gateway — the records belong with the zone, and routing them through `modules/k8s` would be a module cycle. `modules/k8s` consumes the reserved name as `var.lb_ip_address_name`. A consequence worth knowing: DNS resolves from `task prereqs` onward, well before the load balancer behind it exists.
 
 ### Alerting reads GMP, not the cluster
