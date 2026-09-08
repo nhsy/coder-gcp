@@ -101,12 +101,18 @@ coder:
           drop: ["ALL"]
         seccompProfile:
           type: RuntimeDefault
+      # Memory is one value in both request and limit, as it is for coderd and
+      # PostgreSQL: a container over its memory request can be OOM-killed while
+      # still inside its own limit, and this is the container whose death takes
+      # coderd's only path to its data with it. CPU keeps a floor and a ceiling,
+      # because the proxy idles and then spikes while opening connections.
       resources:
         requests:
-          cpu: "100m"
-          memory: "128Mi"
+          cpu: "${cloudsql_proxy_cpu_request}"
+          memory: "${cloudsql_proxy_memory}"
         limits:
-          memory: "256Mi"
+          cpu: "${cloudsql_proxy_cpu_limit}"
+          memory: "${cloudsql_proxy_memory}"
 %{ endif }
   # Fronted by the Gateway API objects in charts/coder-prereqs, so no
   # NodePort and no classic Ingress.

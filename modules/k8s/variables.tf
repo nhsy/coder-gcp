@@ -168,6 +168,19 @@ variable "cloudsql_password" {
   sensitive = true
 }
 
+variable "cloudsql_proxy_resources" {
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+  default = {
+    cpu_request = "100m"
+    cpu_limit   = "500m"
+    memory      = "256Mi"
+  }
+}
+
 variable "cloudsql_proxy_image" {
   type    = string
   default = ""

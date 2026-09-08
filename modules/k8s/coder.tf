@@ -33,6 +33,9 @@ resource "helm_release" "coder" {
       # other two are empty strings in in-cluster mode and never interpolated.
       database_mode                     = var.database_mode
       cloudsql_proxy_image              = var.cloudsql_proxy_image
+      cloudsql_proxy_cpu_request        = var.cloudsql_proxy_resources.cpu_request
+      cloudsql_proxy_cpu_limit          = var.cloudsql_proxy_resources.cpu_limit
+      cloudsql_proxy_memory             = var.cloudsql_proxy_resources.memory
       cloudsql_instance_connection_name = var.cloudsql_instance_connection_name
     })
   ]

@@ -37,6 +37,7 @@ module "k8s" {
   # brace: it also covers the outputs being absent altogether.
   database_mode                     = var.database_mode
   cloudsql_proxy_image              = var.cloudsql_proxy_image
+  cloudsql_proxy_resources          = var.cloudsql_proxy_resources
   cloudsql_instance_connection_name = try(module.cloudsql.instance_connection_name, "")
   cloudsql_database_name            = try(module.cloudsql.database_name, "")
   cloudsql_username                 = try(module.cloudsql.username, "")

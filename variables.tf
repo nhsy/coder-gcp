@@ -221,6 +221,31 @@ variable "postgres_resources" {
   }
 }
 
+variable "cloudsql_proxy_resources" {
+  description = "CPU and memory for the Cloud SQL Auth Proxy sidecar. Same shape as coder_resources: CPU requests a floor and may burst to its limit, memory is a single value because request must equal limit for it"
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+  default = {
+    # The proxy is a TCP relay, not a workload: it idles at a few millicores and
+    # spikes only while opening connections. The floor is small and the ceiling
+    # is not, for the same reason it is not on coderd -- a throttled proxy is
+    # latency on every query coderd makes.
+    cpu_request = "100m"
+    cpu_limit   = "500m"
+
+    # One value, for the reason coderd and PostgreSQL carry one: memory is
+    # incompressible, so a container over its request can be OOM-killed while
+    # inside its own limit. That matters more here than anywhere else in the
+    # pod. The proxy is a native sidecar, so it shares coderd's lifecycle and
+    # its eviction ranking -- and it is coderd's only route to its data, so
+    # killing it to reclaim memory takes the control plane down with it.
+    memory = "256Mi"
+  }
+}
+
 variable "postgres_chart_version" {
   description = "Version of the Bitnami PostgreSQL Helm chart. 15.5.38 ships PostgreSQL 16.4.0, matching the architecture's PG16 baseline and the pinned legacy image tag"
   type        = string
