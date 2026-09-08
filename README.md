@@ -6,7 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture
 
 This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools, and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
-![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](docs/architecture.png)
+![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs including a GPU VM shape, all egressing through Cloud NAT](docs/architecture.png)
 
 The diagram is generated from [`docs/architecture.dot`](docs/architecture.dot) — edit that and re-render rather than editing the PNG. Run it **from the repository root**, since the icon paths are relative to the working directory:
 
@@ -29,6 +29,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
+| `coder-templates/gce-gpu-96gb` | The same VM template with one NVIDIA RTX PRO 6000 Blackwell attached, pushed with `task coder:template:push:gce-gpu-96gb`. Needs GPU quota, which is zero by default |
 | `environments/dev.tfvars` | Lab sizing and project configuration |
 | `environments/dev.tfvars.example` | The same file with the project, domain and owner email as placeholders. Copy it for a deployment of your own and pass `TFVARS=environments/<name>.tfvars` |
 
@@ -82,18 +83,19 @@ already sets the deletion policies that let the peering go with it.
 
 ### Coder templates
 
-Two, chosen when a workspace is created:
+Three, chosen when a workspace is created:
 
 | Template | Workspace is | For |
 |---|---|---|
 | `kubernetes` | a pod on the `workspaces` node pool | most work — fast start on the warm node, home volume persists |
 | `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
+| `gce-gpu-96gb` | the same VM with one NVIDIA RTX PRO 6000 Blackwell | GPU work — training, inference, CUDA |
 
-`task bootstrap` pushes both. Push one on its own with `task coder:template:push` or
-`task coder:template:push:gce`.
+`task bootstrap` pushes all three. Push one on its own with `task coder:template:push`,
+`task coder:template:push:gce` or `task coder:template:push:gce-gpu-96gb`.
 
 ```bash
-task coder:create -- <name> --template <kubernetes|gce>
+task coder:create -- <name> --template <kubernetes|gce|gce-gpu-96gb>
 task coder:workspaces      # list them and their state
 task coder:delete -- <name>
 ```
@@ -101,6 +103,43 @@ task coder:delete -- <name>
 The pod template needs its image mirrored first — `var.image` is required and has no default — which
 is why `task bootstrap` runs `workspace-image:mirror` before the push. See
 [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
+
+#### Before the first GPU workspace
+
+`gce-gpu-96gb` is `g4-standard-48` — 48 vCPU, 180 GB of memory and one full RTX PRO 6000 Blackwell
+with 96 GB of VRAM — and three things about it are worth knowing before creating one, because
+`task bootstrap` pushes the template whether or not the project can build from it:
+
+- **Quota is the first failure, and it is not a code fault.** A project starts at a limit of
+  **zero** for this GPU family, so the build is rejected at instance creation — observed, not
+  predicted:
+
+  ```
+  Quota 'GPUS_PER_GPU_FAMILY' exceeded.  Limit: 0.0 in region europe-west1
+    metric     = compute.googleapis.com/gpus_per_gpu_family
+    dimensions = map[gpu_family:NVIDIA_RTX_PRO_6000 region:europe-west1]
+  ```
+
+  The metric is **`GPUS_PER_GPU_FAMILY`**, with the family as a *dimension* — it will not be found
+  by searching the console for `NVIDIA_RTX_PRO_6000` as a metric name. The global
+  `GPUS_ALL_REGIONS` applies as well. Both are increase requests rather than settings.
+- **It shares `europe-west1-b` with everything else**, so nothing about the network, the
+  identity or the failure domain differs from a plain `gce` workspace. `g4-standard-48` is offered
+  in both `-b` and `-c` — checked against the API, since the GPU locations page lists only `-c` and
+  is out of date — but not in `-d`, so the zone is still a real constraint, just not a separate
+  one.
+- **It costs substantially more than the `e2-standard-2` VM workspaces [§13](docs/ARCHITECTURE.md#13-cost)
+  is written around**, and the usual mitigations do not apply: accelerator-attached machine types
+  earn no sustained-use discount, `task nodepool:stop` does not reach a VM workspace at all, and a
+  *stopped* one still bills for its Hyperdisk, which defaults to 200 GB here. Price the shape in
+  the [pricing calculator](https://cloud.google.com/products/calculator) for your region before
+  leaving one running overnight, and stop it from the dashboard when you are done.
+
+The first start is also slower than a `gce` one. The Deep Learning VM image installs its NVIDIA
+driver on first boot and then **reboots**, so the startup script runs twice and the instance is
+unusable for 3–5 minutes in between; the agent unit is started before any of the GPU work, so the
+workspace goes healthy while `nvidia-smi` is still coming up, and the model pull that follows runs
+as its own unit in `journalctl -u coder-gpu-demo` rather than in front of the agent.
 
 ### The database
 
@@ -132,7 +171,11 @@ task nodepool:resize -- 2 workspaces  # one pool, any count
 
 Persistent volumes and the database survive a stop; running workspaces do not, so check
 `task coder:workspaces` first. **GCE VM workspaces are not on a node pool** and keep billing
-regardless. Costs are in [§13](docs/ARCHITECTURE.md#13-cost).
+regardless — `nodepool:stop` takes the cluster to zero and leaves every VM workspace running, which
+is a mild waste for a `gce` one and an expensive one for `gce-gpu-96gb`, whose `g4-standard-48`
+carries a full RTX PRO 6000. Stopping the pools is not stopping the deployment: check
+`task coder:workspaces` and stop any VM workspace from the dashboard as well. Costs are in
+[§13](docs/ARCHITECTURE.md#13-cost).
 
 ### Edition drives the coderd replica count
 

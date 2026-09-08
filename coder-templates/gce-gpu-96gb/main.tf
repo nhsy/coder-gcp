@@ -1,0 +1,350 @@
+terraform {
+  required_version = ">= 1.9.0"
+
+  required_providers {
+    coder = {
+      source  = "coder/coder"
+      version = "~> 2.0"
+    }
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 8.0"
+    }
+  }
+}
+
+provider "coder" {}
+
+# No credentials block. coderd runs the provisioner in-process, so ADC resolves
+# through the GKE metadata server to the coderd service account, which carries
+# the coderWorkspaceCompute custom role created by modules/prereqs.
+provider "google" {
+  project = var.project
+  region  = var.region
+  zone    = var.zone
+}
+
+data "coder_workspace" "me" {}
+data "coder_workspace_owner" "me" {}
+
+###
+# Template variables. Supplied at push time by
+# task coder:template:push:gce-gpu-96gb, because the subnetwork and service
+# account names carry the deployment's random suffix.
+###
+variable "project" {
+  description = "GCP project the workspace instances are created in"
+  type        = string
+}
+
+variable "region" {
+  description = "Region the workspace instances are created in"
+  type        = string
+  default     = "europe-west1"
+}
+
+variable "zone" {
+  description = "Zone the workspace instances are created in. Instances are zonal, so a workspace lives and dies with this zone"
+  type        = string
+  # The same zone as the pod pool and the gce template, deliberately.
+  # g4-standard-48 is offered in both europe-west1-b and -c -- checked against
+  # the API rather than the GPU locations page, which lists only -c and is out
+  # of date -- so there is no reason to open a second failure domain for GPU
+  # workspaces. europe-west1-d does not offer it, so this is not a free choice
+  # across the whole region.
+  default = "europe-west1-b"
+}
+
+variable "subnetwork" {
+  description = "Name of the workspace subnet. Private Google Access is on and there is no external IP, so egress to Google APIs stays internal"
+  type        = string
+}
+
+variable "service_account" {
+  description = "Email of the service account attached to workspace VMs. Holds no roles; it exists so the metadata server will mint an instance identity token for the agent"
+  type        = string
+}
+
+locals {
+  # Instance names are per-project and must be RFC1035: lowercase, starting
+  # with a letter, no trailing hyphen, and 63 characters at most. Coder allows
+  # 32 characters for each of the owner and workspace names, so the join can
+  # reach 71 and has to be truncated -- and the cut can land on a hyphen, which
+  # GCE rejects with a validation error that names neither cause.
+  instance_name = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
+  instance      = replace(substr(local.instance_name, 0, 63), "/-+$/", "")
+
+  # A stopped workspace keeps its disk, so the instance resource has to exist
+  # in both states -- see the comment on desired_status below.
+  running = data.coder_workspace.me.start_count == 1
+}
+
+# One option today. Kept as a parameter rather than hardcoded so coder_metadata
+# reads the same way as in the gce template and a second GPU shape is one more
+# option block -- the fractional g4-standard-6 among them, if a second region's
+# subnet, Cloud Router, NAT and allowlist entries are ever built for it.
+data "coder_parameter" "machine_type" {
+  name         = "machine_type"
+  display_name = "Machine type"
+  description  = "g4 series, one full NVIDIA RTX PRO 6000 Blackwell. The instance is billed while running, whatever the GPU is doing -- including while it is idle"
+  default      = "g4-standard-48"
+  mutable      = true
+
+  option {
+    name  = "g4-standard-48 (48 vCPU, 180 GB, 96 GB VRAM)"
+    value = "g4-standard-48"
+  }
+}
+
+data "coder_parameter" "disk_size" {
+  name         = "disk_size"
+  display_name = "Boot disk size"
+  description  = "GB of Hyperdisk. Survives a stop and is billed while the workspace exists, running or not"
+  type         = "number"
+  # The G4 floor is 40 GiB, but a CUDA image plus model weights needs materially
+  # more: gemma4:31b alone is ~20 GB at Q4 and ~62 GB unquantised.
+  default = "200"
+  # mutable = false, as in the gce template: initialize_params.size is ForceNew,
+  # so a mutable control here would offer the user a slider that wipes the disk.
+  mutable = false
+
+  validation {
+    min = 100
+    max = 1000
+  }
+}
+
+resource "coder_agent" "main" {
+  os   = "linux"
+  arch = "amd64"
+
+  # Instance identity rather than a token. The agent asks the metadata server
+  # for a signed JWT and coderd verifies it against Google's public
+  # certificates, so no credential is written into instance metadata where
+  # anyone holding compute.instances.get could read it. This is the whole
+  # reason the workspace VMs carry a service account at all.
+  auth = "google-instance-identity"
+
+  startup_script = <<-EOT
+    set -e
+    # Code lives in git: the boot disk is convenience, not durable storage.
+  EOT
+
+  metadata {
+    display_name = "CPU Usage"
+    key          = "cpu"
+    script       = "coder stat cpu"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "RAM Usage"
+    key          = "mem"
+    script       = "coder stat mem"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "Disk Usage"
+    key          = "disk"
+    script       = "coder stat disk --path /"
+    interval     = 60
+    timeout      = 1
+  }
+
+  # The driver arrives after the agent does -- the DLVM image installs it on
+  # first boot and reboots -- so this has to report rather than error while it
+  # is missing. An unguarded nvidia-smi would leave the metadata collector
+  # showing a failure on a workspace that is merely still booting.
+  metadata {
+    display_name = "GPU Usage"
+    key          = "gpu"
+    script       = "nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null || echo 'driver not ready'"
+    interval     = 10
+    timeout      = 5
+  }
+
+  # The model now arrives *after* the workspace does, pulled in the background
+  # by coder-gpu-demo.service. Without this the dashboard shows a healthy
+  # workspace and leaves the user to guess why ollama run is slow on a fresh
+  # one. The marker file is written only on a successful pull, so "downloading"
+  # covers a retry as well as a first attempt.
+  metadata {
+    display_name = "Demo model"
+    key          = "model"
+    script       = "test -f /var/lib/coder-gpu-demo/model-pulled && echo 'gemma4:31b ready' || echo 'downloading (journalctl -u coder-gpu-demo)'"
+    interval     = 30
+    timeout      = 5
+  }
+}
+
+# Deep Learning VM rather than stock Ubuntu: CUDA 12.9, driver 580, PyTorch 2.9
+# with Lightning, JupyterLab, Docker and NVIDIA Docker, on Ubuntu 24.04 with
+# Python 3.12. The NVIDIA driver is not in a stock Ubuntu image at all, and the
+# image also ships runnable GPU material -- the Vertex AI notebooks under
+# /usr/share/tutorials and the fast.ai book tutorials in the image user's home,
+# which startup.sh symlinks into /home/coder.
+data "google_compute_image" "gpu" {
+  family  = "pytorch-2-9-cu129-ubuntu-2404-nvidia-580"
+  project = "deeplearning-platform-release"
+}
+
+# Deliberately NOT gated on start_count, unlike the pod in the kubernetes
+# template. Destroying the instance would take the boot disk with it, so a stop
+# has to leave the resource in place and change its run state instead.
+resource "google_compute_instance" "workspace" {
+  name         = local.instance
+  machine_type = data.coder_parameter.machine_type.value
+  zone         = var.zone
+
+  desired_status = local.running ? "RUNNING" : "TERMINATED"
+
+  # Required for two mutable things here: machine_type, which GCE will not
+  # change on a running instance, and the service_account block.
+  allow_stopping_for_update = true
+
+  boot_disk {
+    auto_delete = true
+
+    initialize_params {
+      # Family form, deliberately not data.google_compute_image.gpu.self_link.
+      # The data source resolves the family to a *versioned* link that changes
+      # every time Google publishes a new image; boot_disk is ForceNew and
+      # auto_delete is on, so that diff replaces the instance and takes the
+      # user's disk with it, on a plan nobody asked for. The provider's image
+      # diff suppressor absorbs a moving family, but only in this form. The data
+      # source stays because it still fails the plan loudly if the family goes.
+      image = "deeplearning-platform-release/${data.google_compute_image.gpu.family}"
+      size  = data.coder_parameter.disk_size.value
+      # Hard requirement, not a performance choice: G4 instances accept no
+      # Persistent Disk type at all, so the gce template's pd-balanced fails at
+      # create here. Hyperdisk Balanced has a 40 GiB floor, below disk_size's.
+      type = "hyperdisk-balanced"
+    }
+  }
+
+  network_interface {
+    subnetwork = var.subnetwork
+    # No access_config, so no external IP. Google API calls go over Private
+    # Google Access; everything else, the agent's connection to the public
+    # Coder URL included, leaves through Cloud NAT -- whose addresses are
+    # already on the Cloud Armor allowlist.
+  }
+
+  # scopes is required by the provider even though the account holds no roles,
+  # so a token minted with cloud-platform scope still authorises nothing.
+  service_account {
+    email  = var.service_account
+    scopes = ["cloud-platform"]
+  }
+
+  # GPU instances cannot live migrate, so the provider's default MIGRATE is
+  # rejected at create. automatic_restart brings the instance back after the
+  # host maintenance event that TERMINATE turns every migration into.
+  scheduling {
+    on_host_maintenance = "TERMINATE"
+    automatic_restart   = true
+  }
+
+  # There is no guest_accelerator block, and its absence is deliberate: on the
+  # G4 series the GPU is implicit in the machine type. Attaching one is only for
+  # vWS licensing, and asking for it here fails the create.
+  metadata = {
+    # Read verbatim, with no templatefile() and no interpolation, so that the
+    # script stays valid bash and shellcheck lints it like anything in scripts/.
+    # A .tftpl would work only until it grew a shell variable of its own.
+    startup-script = file("${path.module}/startup.sh")
+
+    # base64, not an inlined script. The init script is multi-line and carries
+    # quotes of its own, so passing it to bash -c means picking an escaping
+    # scheme that survives Terraform and the shell -- and getting it wrong
+    # collapses it onto one line, where the first variable it sets is never
+    # assigned and the agent dies on "unbound variable". Encoding sidesteps
+    # quoting and heredoc dedent alike: the payload is one line of
+    # [A-Za-z0-9+/=] whatever the script contains.
+    #
+    # No token appears here either: init_script authenticates via instance
+    # identity, so this is a script, not a credential.
+    coder-init-b64 = base64encode(coder_agent.main.init_script)
+
+    # Load-bearing, not decoration. A Deep Learning VM image does not simply
+    # ship the driver ready to use: Compute Engine installs it on first boot
+    # only when this key is set, and then *reboots the VM*, which takes 3-5
+    # minutes and re-runs startup.sh. Without the key nvidia-smi may never
+    # answer on an instance that otherwise looks perfectly healthy.
+    install-nvidia-driver = "TRUE"
+
+    # The serial console carries the startup script's output, and is the only
+    # way to debug an instance whose agent never registers. It is also where
+    # startup.sh prints the nvidia-smi banner, which is what tells a working
+    # GPU from a missing one on a workspace that registers either way.
+    serial-port-logging-enable = "TRUE"
+
+    block-project-ssh-keys = "TRUE"
+  }
+
+  labels = {
+    coder-workspace = lower(data.coder_workspace.me.name)
+    coder-owner     = lower(data.coder_workspace_owner.me.name)
+  }
+
+  lifecycle {
+    # Both attributes are ForceNew, and auto_delete on the boot disk makes any
+    # replacement data loss. name is derived from the owner and workspace names,
+    # so a rename would otherwise rebuild the VM; image is belt-and-braces on
+    # top of the family reference above.
+    ignore_changes = [
+      name,
+      boot_disk[0].initialize_params[0].image,
+    ]
+  }
+}
+
+resource "coder_metadata" "workspace" {
+  resource_id = google_compute_instance.workspace.id
+
+  item {
+    key   = "machine type"
+    value = data.coder_parameter.machine_type.value
+  }
+
+  item {
+    key   = "gpu"
+    value = "NVIDIA RTX PRO 6000 Blackwell (96 GB VRAM)"
+  }
+
+  item {
+    key   = "zone"
+    value = var.zone
+  }
+
+  item {
+    key   = "disk size"
+    value = "${data.coder_parameter.disk_size.value} GB"
+  }
+
+  item {
+    key   = "internal IP"
+    value = google_compute_instance.workspace.network_interface[0].network_ip
+  }
+}
+
+###
+# PyCharm only. The VS Code modules the kubernetes template carries are
+# deliberately absent here: this template exists for work that needs a VM, and
+# a narrower surface means fewer things installing themselves into the boot
+# disk on every start.
+#
+# PY is PyCharm Professional; Community cannot act as a remote backend. The
+# handoff is client-side over the agent's tunnel, so no port is opened.
+###
+module "jetbrains" {
+  count    = data.coder_workspace.me.start_count
+  source   = "registry.coder.com/coder/jetbrains/coder"
+  version  = "1.4.0"
+  agent_id = coder_agent.main.id
+  folder   = "/home/coder"
+  default  = ["PY"]
+}

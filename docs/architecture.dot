@@ -166,7 +166,7 @@ digraph coder_on_gke {
 
     // ------------------------------------------------- workspaces as VMs
     subgraph cluster_vm {
-      label     = "coder-templates/gce  ·  off-cluster"
+      label     = "coder-templates/gce + gce-gpu-96gb  ·  off-cluster"
       labeljust = "l"
       fontsize  = 9.5
       fontcolor = "#B06000"
@@ -179,9 +179,16 @@ digraph coder_on_gke {
         <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/gcp/compute-engine.png"/></TD>
         <TD ALIGN="LEFT" BALIGN="LEFT"><B>workspace VM</B><BR/><FONT POINT-SIZE="8.5">no external IP<BR/>google-instance-identity</FONT></TD></TR></TABLE>>]
 
+      gpuvm [fillcolor = "#FEEFC3" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+        <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/gcp/compute-engine.png"/></TD>
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>GPU workspace VM</B><BR/><FONT POINT-SIZE="8.5">g4-standard-48 · europe-west1-c<BR/>RTX PRO 6000, 96 GB VRAM</FONT></TD></TR></TABLE>>]
+
       vmsnet [fillcolor = "#FFFFFF" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/vpc.png"/></TD>
         <TD ALIGN="LEFT" BALIGN="LEFT"><B>workspace subnet</B><BR/><FONT POINT-SIZE="8.5">Private Google Access</FONT></TD></TR></TABLE>>]
+
+      { rank = same; vm; gpuvm }
+      vm -> gpuvm [style = invis]
     }
 
     // ---------------------------------------------------- shared services
@@ -243,11 +250,14 @@ digraph coder_on_gke {
   ws1 -> coderd [label = "  agent dials out\n  (no inbound ports)"]
   ws2 -> coderd [style = dashed]
   coderd -> vm [label = "  provision", style = dashed]
+  coderd -> gpuvm [style = dashed]
   vm -> vmsnet [style = dashed, arrowhead = none]
+  gpuvm -> vmsnet [style = dashed, arrowhead = none]
   coderd -> sm [style = dotted, arrowhead = none, constraint = false]
 
   ws2 -> ar [label = "  image pull\n  pinned tag · IfNotPresent"]
   ws2 -> nat [label = "  egress"]
   vm -> nat [label = "  agent registration", constraint = false]
+  gpuvm -> nat [constraint = false]
   nat -> hairpin [style = dotted, arrowhead = none, color = "#F9AB00"]
 }

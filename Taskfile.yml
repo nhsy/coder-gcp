@@ -708,6 +708,34 @@ tasks:
       --variable service_account={{.WORKSPACE_SA}}
       {{.CLI_ARGS}}
 
+  # Reads terraform output for the same reason coder:template:push:gce does:
+  # the subnetwork and service account names carry the deployment's random
+  # suffix, and a template push necessarily happens after the full stack is up,
+  # which is exactly when the outputs exist. Task-level vars so the lookup does
+  # not run on every `task` invocation.
+  #
+  # Identical to the gce push but for the directory -- it shares the subnet,
+  # the same regional subnet, the same no-roles workspace service account and
+  # the same NAT egress, and WORKSPACE_ZONE with it -- g4-standard-48 is offered
+  # in that zone, so a GPU workspace shares a failure domain with the pod and VM
+  # workspaces rather than opening a second one.
+  coder:template:push:gce-gpu-96gb:
+    desc: Push the gce-gpu-96gb workspace template. GCE VMs with one RTX PRO 6000 Blackwell
+    vars:
+      WORKSPACE_SUBNET:
+        sh: terraform output -raw workspace_subnet_name
+      WORKSPACE_SA:
+        sh: terraform output -raw workspace_gce_service_account_email
+    cmd: >-
+      coder templates push gce-gpu-96gb
+      --directory coder-templates/gce-gpu-96gb
+      --variable project={{.PROJECT}}
+      --variable region={{.REGION}}
+      --variable zone={{.WORKSPACE_ZONE}}
+      --variable subnetwork={{.WORKSPACE_SUBNET}}
+      --variable service_account={{.WORKSPACE_SA}}
+      {{.CLI_ARGS}}
+
   # Templates are pushed, not applied, so there is no ordering guarantee with
   # the Terraform phases beyond "the stack is up".
   coder:template:push:all:
@@ -715,6 +743,7 @@ tasks:
     cmds:
       - task: coder:template:push
       - task: coder:template:push:gce
+      - task: coder:template:push:gce-gpu-96gb
 
   # The chain that turns an applied stack into a usable one. Deliberately
   # outside `task all`: every step is a client of the public API and needs DNS,
@@ -725,7 +754,7 @@ tasks:
   # password version, coder:init probes /api/v2/users/first, the mirror skips a
   # tag already present, and a template push is a new version by design.
   coder:bootstrap:
-    desc: Create the owner account, mirror the workspace image and push both templates
+    desc: Create the owner account, mirror the workspace image and push all three templates
     aliases: [bootstrap]
     vars:
       REGISTRY:
@@ -762,11 +791,22 @@ tasks:
       # so an interactive push still confirms; here it is set for the caller.
       - task: coder:template:push
         vars: {CLI_ARGS: "--yes"}
-      # Both templates, for the same reason the chain exists: a bootstrap that
+      # Every template, for the same reason the chain exists: a bootstrap that
       # leaves `gce` unpushed hands the user a deployment whose VM path is
       # provisioned in Terraform -- custom role, service account, subnet -- and
       # unreachable from the UI. `--yes` for the same non-terminal stdin reason.
+      #
+      # The pushes are listed here rather than deferred to
+      # coder:template:push:all because each needs its own CLI_ARGS override;
+      # adding a template means editing both places.
       - task: coder:template:push:gce
+        vars: {CLI_ARGS: "--yes"}
+      # gce-gpu-96gb is pushed unconditionally, like the others. It will appear
+      # in the UI on a project with no GPU quota and fail at build rather than
+      # at push -- that is a quota grant, not a fault in the deployment, and it
+      # beats a template that is silently absent on the one project that does
+      # have quota.
+      - task: coder:template:push:gce-gpu-96gb
         vars: {CLI_ARGS: "--yes"}
 
   # --use-parameter-defaults is what makes this non-interactive, not --yes.
@@ -776,7 +816,7 @@ tasks:
   # unconditional because it only fills parameters left unset, so an explicit
   # --parameter still wins and the rest stop prompting.
   coder:create:
-    desc: "Create a workspace. Usage: task coder:create -- <name> [--template gce]"
+    desc: "Create a workspace. Usage: task coder:create -- <name> [--template <kubernetes|gce|gce-gpu-96gb>]"
     cmd: >-
       coder create {{.CLI_ARGS}}
       {{if not (contains "--template" .CLI_ARGS)}}--template {{.TEMPLATE_NAME}}{{end}}

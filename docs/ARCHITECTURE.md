@@ -23,6 +23,7 @@ Generated from [`architecture.dot`](architecture.dot) — see the [README](../RE
 | Workspace agent | Process inside each workspace pod | Dials out to `coderd`; workspaces need no inbound ports. |
 | Workspace (pod) | Deployment + PVC | Created by the Terraform template in `coder-templates/kubernetes`. |
 | Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce`. Off-cluster, so unaffected by node pool scaling. |
+| Workspace (GPU VM) | GCE `g4-standard-48` + Hyperdisk | Created by `coder-templates/gce-gpu-96gb`. One NVIDIA RTX PRO 6000 Blackwell, 96 GB VRAM. Same zone, subnet, identity and egress as the VM above — see [§8](#8-identity-and-templates). |
 | PostgreSQL | Helm release, single primary + PVC, or a private-IP Cloud SQL instance | `var.database_mode` selects which. The variable defaults to `in-cluster`; `environments/dev.tfvars` sets `cloudsql` — see [§7](#7-data-layer). |
 | Cloud SQL Auth Proxy | Native sidecar in the `coderd` pod | Only in `cloudsql` mode. Holds the connection to the instance; `coderd` reaches it on `127.0.0.1:5432`. |
 
@@ -308,14 +309,15 @@ Three details of that template are load-bearing rather than stylistic:
 - **`strategy { type = "Recreate" }`.** CPU and memory are mutable parameters, so changing either updates the pod template of a running workspace. A RollingUpdate would start the replacement before terminating the original, and it cannot mount the ReadWriteOnce home volume the outgoing pod still holds — a Multi-Attach error that never converges, under a `wait_for_rollout = false` that reports success anyway.
 - **The image is a required variable holding a pinned tag, pulled `IfNotPresent`.** See [Image provenance](#image-provenance).
 
-### Two templates
+### Three templates
 
-`coder-templates/` holds two, and users choose at create time:
+`coder-templates/` holds three, and users choose at create time:
 
 | Template | Workspace is | Suits |
 |---|---|---|
 | `kubernetes` | a pod on the `workspaces` node pool | most work; fast start on the warm node, home volume persists |
 | `gce` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — nested virtualisation, Docker, kernel work |
+| `gce-gpu-96gb` | a `g4-standard-48` on the same subnet and zone | GPU work — training, inference, CUDA |
 
 The GCE template turns on capability the cluster cannot offer, and costs more attention for it:
 
@@ -337,6 +339,47 @@ The GCE template turns on capability the cluster cannot offer, and costs more at
   touch VM workspaces** — they are not on the node pool, so a forgotten running VM keeps billing.
 - **PyCharm only.** The VS Code modules the Kubernetes template carries are deliberately absent: a
   narrower surface means fewer things installing themselves into the boot disk on every start.
+
+`gce-gpu-96gb` inherits all of that unchanged — the identity model, the base64 `init_script`, the
+family-form image reference, the `ignore_changes` and the single IDE module — and adds only what an
+accelerator forces. **It needs no networking and no IAM work**, which is why the machine type is
+`g4-standard-48` rather than the fractional `g4-standard-6`: that shape is offered in `us-central1-b`
+alone, and this deployment's subnet, Cloud NAT and Cloud Armor allowlist are all regional, so
+reaching it would have meant standing a second region's worth of egress up. The full shape — 48
+vCPU, 180 GB, one RTX PRO 6000 Blackwell with 96 GB of VRAM — is in `europe-west1-b`, inside the
+existing region. `coderWorkspaceCompute_<id>` already grants the disk and instance verbs Hyperdisk
+needs, and `compute.acceleratorTypes.*` would be required only for a `guest_accelerator` block G4
+does not use.
+
+Four deltas, each an apply-time or boot-time failure if dropped:
+
+- **`hyperdisk-balanced`, not Persistent Disk.** G4 rejects every PD type outright, so this is a
+  hard requirement rather than a performance choice.
+- **`on_host_maintenance = "TERMINATE"`.** GPU instances cannot live migrate and the provider
+  default of `MIGRATE` is refused.
+- **No `guest_accelerator` block.** The GPU is implicit in the machine type; `--accelerator` covers
+  vWS licensing only.
+- **`install-nvidia-driver = "TRUE"` in the instance metadata.** The Deep Learning VM image does not
+  ship the driver loaded — Compute Engine installs it on first boot only when the key is present,
+  and then **reboots the VM**, 3–5 minutes during which the instance is unusable and after which
+  `startup.sh` runs a second time. Without the key `nvidia-smi` may never answer on an instance that
+  looks entirely healthy.
+
+That reboot is what the startup script is written around. The agent unit is started **before** the
+whole GPU section, so the workspace becomes reachable while the driver is still coming up rather
+than after it; every GPU step is idempotent, because the script runs twice; and the Ollama model
+pull is its own `coder-gpu-demo.service` rather than a backgrounded command, since `startup.sh` runs
+inside `google-startup-scripts.service` and systemd reaps that cgroup's survivors when it exits. An
+`nvidia-smi` banner goes to the serial console because a workspace that registers with **no** GPU
+looks healthy in the dashboard, and that banner is the only thing that tells the two apart.
+
+Two operational consequences follow from the shape rather than from the code. **Quota is the first
+failure, and the metric is not named after the GPU**: it is `GPUS_PER_GPU_FAMILY`
+(`compute.googleapis.com/gpus_per_gpu_family`), carrying `gpu_family:NVIDIA_RTX_PRO_6000` as a
+*dimension*, so searching the console for the family name finds nothing. It starts at zero — not
+merely low — and `GPUS_ALL_REGIONS` applies globally on top. `task bootstrap` pushes the template
+regardless, so a build rejected naming the family is a quota grant, not a fault. And **cost is a different order to
+the rest of this document**; see [§13](#13-cost).
 
 The startup script hands the agent's `init_script` over **base64-encoded**. Inlining it into
 `bash -c` requires an escaping scheme that survives both Terraform and the shell, and getting it wrong
@@ -546,6 +589,15 @@ Approximately **$400/month** at idle:
 | NAT addresses, load balancer | ~$25 |
 | Workspace pool | $0 at zero; ~$100/node/month when running |
 | Cloud SQL, `cloudsql` mode only | ~$17/month at `db-g1-small`, `ZONAL`, 20 GB — the tier `coder_edition = "community"` selects. Premium selects `db-custom-1-3840` at ~$50, which is also the floor for `REGIONAL` |
+
+**VM workspaces sit outside that table entirely, and `gce-gpu-96gb` sits well outside it.** A running
+`e2-standard-2` `gce` workspace is roughly $50/month; a `g4-standard-48` carries a full RTX PRO 6000
+Blackwell and is priced accordingly — substantially more per hour than any line above, with no
+sustained-use discount, since accelerator-attached machine types do not earn one. Price it in the
+[pricing calculator](https://cloud.google.com/products/calculator) for your region rather than
+against these figures. Two things make it easy to leave running: `task nodepool:stop` does not reach
+a VM workspace at all, and a *stopped* GPU workspace still bills for its Hyperdisk, 200 GB by
+default. `task coder:workspaces` is the check; stopping from the dashboard is the control.
 
 Collapsing the control pool to a single zone via `node_locations` takes this to roughly $100/month at the cost of the HA posture in [§5](#5-compute). Destroying between sessions is the real control.
 

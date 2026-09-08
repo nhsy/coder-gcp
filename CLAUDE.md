@@ -15,7 +15,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task setup` | One-time setup: dependency checks and the bootstrap Google APIs. Idempotent, and the first step of `task all`. `terraform init` comes from `tf-init`, which every phase task already pulls in through `validate`; commit hooks are `task pre-commit-install`. Both deliberately separate. |
 | `task all` | The whole deployment. Stops at the registrar step on a fresh domain; run it again after delegating. |
 | `task status` | Health of a running deployment in one screen. A report, not a gate — always exits 0. |
-| `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, both templates. Outside `task all`. |
+| `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, all three templates. Outside `task all`. |
 | `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh coder-templates/*/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
@@ -61,11 +61,11 @@ as absent and names the task it blocks. Four entries repay a second look:
 `task all` leaves a deployment with **no users**, and `coder templates push` needs a session, so the stack is not usable until:
 
 ```
-task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push → task coder:template:push:gce
+task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push → task coder:template:push:gce → task coder:template:push:gce-gpu-96gb
 ```
 
 **`task coder:bootstrap` — aliased to `task bootstrap` — is that chain in one task**, and it is re-runnable rather than
-once-only, which is the reason it can exist as a task at all. Four of the five steps were
+once-only, which is the reason it can exist as a task at all. Five of the six steps were
 already idempotent; the mirror was not, because the registry sets `immutable_tags = true` and a
 second mirror of a live tag fails at the push. `workspace-image:mirror` therefore carries a
 `status:` guard that skips a tag already present in the registry. That loses nothing —
@@ -81,17 +81,25 @@ condition is `describe || docker info`, deliberately: `workspace-image:mirror` s
 would block a bootstrap that has no use for one. Docker is required only when the mirror will
 actually run.
 
-**The chain passes `--yes` to both template pushes.** `coder:template:push` and
-`coder:template:push:gce` leave the flag to `CLI_ARGS` so an interactive push still confirms, but
+**The chain passes `--yes` to all three template pushes.** `coder:template:push`,
+`coder:template:push:gce` and `coder:template:push:gce-gpu-96gb` leave the flag to `CLI_ARGS` so an
+interactive push still confirms, but
 `coder templates push` asks `Upload "<dir>"? (yes/no)` when it is absent — and on a non-terminal
 stdin that does not hang, it dies with a bare `error: EOF` after the preceding steps have already
 run. A chain whose whole point is being re-runnable cannot end on a prompt.
 
-**It pushes `gce` as well as `kubernetes`**, because the VM path is provisioned by Terraform whether
-or not the template exists — the custom role, the no-roles service account and the Private Google
-Access subnet are all applied by `task all`. Stopping at the pod template leaves that infrastructure
-built and unreachable from the UI, which reads as a broken deployment rather than an unpushed
-template.
+**It pushes `gce` and `gce-gpu-96gb` as well as `kubernetes`**, because the VM path is provisioned by
+Terraform whether or not the template exists — the custom role, the no-roles service account and the
+Private Google Access subnet are all applied by `task all`. Stopping at the pod template leaves that
+infrastructure built and unreachable from the UI, which reads as a broken deployment rather than an
+unpushed template.
+
+**`gce-gpu-96gb` is the one push that can succeed onto a project that cannot build from it.** The
+other two need only what `task all` created; this one needs accelerator quota, which a fresh project
+does not have, and quota is an increase request rather than a resource. Pushing it regardless is the
+deliberate choice — the alternative is a template whose absence has to be explained, where a build
+rejected naming `NVIDIA_RTX_PRO_6000` explains itself — and the README's GPU note is what carries the
+consequence.
 
 `coder login` doubles as the first-user bootstrap when given the `CODER_FIRST_USER_*` environment, which is what `scripts/coder-init.sh` does. Two things make it safe to re-run: it probes `GET /api/v2/users/first` first (404 = unclaimed, 200 = already owned, anything else = a reachability fault worth reporting rather than a user worth creating), and `coder-admin-secrets.sh` refuses to add a second password version, since rotating the secret behind an existing account only puts the two out of step.
 
@@ -158,7 +166,7 @@ Six modules, applied in dependency order, each consuming the previous one's outp
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 
-Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes` and `coder-templates/gce` (the two workspace templates), and `environments/dev.tfvars` (all lab sizing).
+Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes`, `coder-templates/gce` and `coder-templates/gce-gpu-96gb` (the three workspace templates), and `environments/dev.tfvars` (all lab sizing).
 
 ### Node pools are one map variable
 
@@ -184,11 +192,13 @@ Pin a pool with `single_zone = true` rather than naming a zone. `local.node_pool
 
 The pairing carries two consequences worth knowing before setting `cloudsql_tier` by hand. **Shared-core instances are excluded from the Cloud SQL SLA**, and **they cannot take a `REGIONAL` standby** — so `cloudsql_availability_type = "REGIONAL"` fails at apply on a community-sized instance rather than at plan. Moving the edition to premium resolves both, since the tier it selects has a dedicated core. This is only a variable default, not a validation, so the invalid combination is expressible.
 
-### Two workspace templates
+### Three workspace templates
 
 `coder-templates/kubernetes` runs workspaces as pods; `coder-templates/gce` runs them as GCE
-VMs for work a pod cannot do. Users pick at create time. Push them with `task coder:template:push` and
-`task coder:template:push:gce` (or `:all`); create with `task coder:create -- <name> --template <t>`.
+VMs for work a pod cannot do; `coder-templates/gce-gpu-96gb` is that VM template with an accelerator
+attached. Users pick at create time. Push them with `task coder:template:push`,
+`task coder:template:push:gce` and `task coder:template:push:gce-gpu-96gb` (or `:all`); create with
+`task coder:create -- <name> --template <t>`.
 
 The VM path needs three things the pod path does not, the first two in `modules/prereqs`:
 
@@ -235,6 +245,64 @@ Coder allows 32 characters for each half, so the join can overrun RFC1035 and fa
 **`disk_size` is `mutable = false` on purpose.** `initialize_params.size` is ForceNew, so a mutable
 parameter would offer a control that wipes the disk. Growable disks need the upstream shape instead — a
 standalone `google_compute_disk` attached with `auto_delete = false`.
+
+#### The GPU path
+
+`coder-templates/gce-gpu-96gb` is `coder-templates/gce` with the accelerator deltas and nothing else
+— same identity model, same base64 `coder-init-b64` metadata key, same `ignore_changes` on `name`
+and `image`, same PyCharm-only IDE module. **It needs no networking and no IAM change**, which is
+the reason the machine type is what it is: `g4-standard-6` is the fractional shape and is offered in
+`us-central1-b` alone, and reaching a second region would have meant a second subnet, Cloud Router,
+NAT, static IPs and Cloud Armor entries. `g4-standard-48` — 48 vCPU, 180 GB, one full RTX PRO 6000
+Blackwell with 96 GB of VRAM — is in `europe-west1-b` like every other workspace, so `workspace-snet-<id>`, the NAT addresses
+and the allowlist are all reused untouched. `coderWorkspaceCompute_<id>` already carries the disk
+and instance verbs Hyperdisk needs, and `compute.acceleratorTypes.*` would only be required for a
+`guest_accelerator` block G4 does not use.
+
+Five things G4 forces that `gce` does not do. Each is an apply-time or boot-time failure if dropped,
+and none of them is stylistic:
+
+| Delta | Why it is not optional |
+|---|---|
+| `var.zone` defaults to `europe-west1-b` | The same zone as everything else. `g4-standard-48` is offered in `-b` and `-c` but not `-d` — checked against the API, since the GPU locations page lists only `-c` and is stale — so sharing `WORKSPACE_ZONE` avoids a second failure domain |
+| `boot_disk` type is `hyperdisk-balanced` | G4 rejects **every** Persistent Disk type outright, so this is a hard requirement rather than a performance choice. Minimum 40 GiB; the template defaults to 200 for a CUDA image plus models |
+| `scheduling { on_host_maintenance = "TERMINATE" }` | GPU instances cannot live migrate, and the provider default of `MIGRATE` is rejected |
+| No `guest_accelerator` block | The GPU is implicit in the machine type. `--accelerator` is for vWS licensing only, and adding the block is the wrong fix for a missing GPU |
+| `install-nvidia-driver = "TRUE"` in the instance metadata | The Deep Learning VM image does **not** ship the driver loaded — Compute Engine installs it on first boot only when this key is set, and then **reboots the VM**. Without it `nvidia-smi` may never answer on an instance that looks entirely healthy |
+
+That reboot is the property everything else in `startup.sh` is written around. It takes 3–5 minutes,
+`google-startup-scripts.service` runs the whole script again afterwards, so **every step has to stay
+idempotent** — the `gce` script already is, and the GPU section must not break it. **The agent unit
+is written and started first, ahead of the entire GPU section**, because the driver wait runs to six
+minutes and the model pull far longer; the agent needs no GPU to register, and a reachable workspace
+with a GPU still initialising is debuggable where an unreachable one is not. Everything in the GPU
+section then carries an explicit non-fatal guard, since the file keeps `set -euo pipefail` and an
+abort would skip the banner, the demo unit and the tutorial symlinks together.
+
+**Poll `nvidia-smi`'s exit status, never `command -v nvidia-smi`.** During the first-boot install the
+binary appears before the kernel module loads, so the presence test passes while the command still
+fails. The `cuda_installer.pyz` fetch is the fallback for a metadata key that did not take, not the
+primary path, and it may reboot again — so the wait re-runs afterwards and the guarantee is
+"installed *and* answering". The `nvidia-smi` banner it prints to the serial console is what tells a
+working GPU from a missing one: a workspace that registers with no GPU looks healthy in the
+dashboard, and `serial-port-logging-enable` and `compute.instances.getSerialPortOutput` are already
+in place to read it.
+
+**The Ollama model pull is its own systemd unit, not a backgrounded command.** `startup.sh` runs as
+`google-startup-scripts.service`, and systemd's default `KillMode=control-group` reaps surviving
+children of the cgroup when that unit exits — so `&` would have the download killed partway,
+non-deterministically. `coder-gpu-demo.service` also has to order itself `After=`/`Wants=`
+`ollama.service`, which the Ollama installer creates and enables itself: `ollama pull` is an API call
+to that server, and a first-boot race presents as a connection error that reads as a network fault.
+The pull is guarded by a marker file written only on success, so a stop/start does not drag tens of
+gigabytes back through the NAT shared with the GKE nodes, while an interrupted download still
+retries.
+
+**Quota is the first failure and is not a code fault.** The metric is `GPUS_PER_GPU_FAMILY`
+(`compute.googleapis.com/gpus_per_gpu_family`) with `gpu_family:NVIDIA_RTX_PRO_6000` as a
+*dimension*, not a metric name of its own — searching the console for the family finds nothing.
+It starts at **zero**, and `GPUS_ALL_REGIONS` applies globally on top. A build rejected
+naming the family is a quota grant.
 
 #### The pod path
 
