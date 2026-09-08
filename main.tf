@@ -51,10 +51,30 @@ locals {
   # Three is Coder's validated-architecture floor once licensed, held from the
   # smallest tier through 2,000 users.
   #
-  # var.coder_replicas overrides the pair for the cases the edition cannot
-  # anticipate: a licensed deployment sized past 2,000 users, or a lab that
-  # wants a second replica to watch a rolling update.
-  coder_replicas = coalesce(var.coder_replicas, var.coder_edition == "premium" ? 3 : 1)
+  # The pairing itself lives in var.coder_replicas_by_edition, so a new edition
+  # is a map entry rather than another branch here. var.coder_replicas
+  # overrides the lookup for the cases the edition cannot anticipate: a
+  # licensed deployment sized past 2,000 users, or a lab that wants a second
+  # replica to watch a rolling update.
+  coder_replicas = coalesce(var.coder_replicas, var.coder_replicas_by_edition[var.coder_edition])
+
+  # The database follows the edition for the same reason the replica count
+  # does, one layer down. Every coderd replica forks CODER_PROVISIONER_DAEMONS
+  # terraform processes per concurrent build and each of those hammers the
+  # database, so a premium deployment arrives at three replicas and nine
+  # provisioners against the instance a community one serves with three. A
+  # shared-core tier is burstable rather than guaranteed, which is the right
+  # trade for the second case and the wrong one for the first -- and it is the
+  # database that shows it, since coderd was already throttled in 48.6% of
+  # scheduling periods and PostgreSQL in 14% at this size.
+  #
+  # The dedicated core also buys back what shared-core forfeits: an SLA, and
+  # the option of a REGIONAL standby, which shared-core instances cannot take.
+  #
+  # The pairing itself lives in var.cloudsql_tier_by_edition, so a new edition
+  # is a map entry rather than another branch here. var.cloudsql_tier overrides
+  # the lookup.
+  cloudsql_tier = coalesce(var.cloudsql_tier, var.cloudsql_tier_by_edition[var.coder_edition])
 
   # The API returns zones in name order, so [0] is stable for a given region --
   # the same zone on every plan, which is what a pinned pool needs.

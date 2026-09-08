@@ -76,31 +76,6 @@ resource "google_project_iam_member" "nodes" {
 }
 
 ###
-# Database identity for the Cloud SQL Auth Proxy.
-#
-# Created ahead of the migration so the proxy never has to borrow coderd's
-# identity: a sidecar sharing the pod service account would inherit
-# secretmanager.secretAccessor, which it has no need for. Inert until a Cloud
-# SQL instance exists.
-###
-resource "google_service_account" "database" {
-  project      = var.project
-  account_id   = "coder-db-${random_string.suffix.result}"
-  display_name = "Coder Database Service Account"
-  description  = "Identity for the Cloud SQL Auth Proxy"
-
-  depends_on = [google_project_service.default]
-}
-
-resource "google_project_iam_member" "database" {
-  for_each = toset(var.database_roles)
-
-  project = var.project
-  role    = each.value
-  member  = "serviceAccount:${google_service_account.database.email}"
-}
-
-###
 # Control plane identity, bound to the coder Kubernetes service account by
 # modules/k8s via Workload Identity. No service account keys anywhere.
 ###

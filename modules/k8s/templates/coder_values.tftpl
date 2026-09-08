@@ -56,6 +56,58 @@ coder:
                 values: ["coder"]
           topologyKey: topology.kubernetes.io/zone
 
+%{ if database_mode == "cloudsql" }
+  # The Cloud SQL Auth Proxy as a native sidecar: an init container carrying
+  # restartPolicy Always, so it is up before coderd starts and is torn down
+  # only after coderd exits. A shared proxy Deployment would instead put
+  # cleartext Postgres on the cluster network and hand every pod a path to the
+  # database. Authentication is Workload Identity on the coder service account
+  # above, so no credential is mounted.
+  #
+  # capabilities.drop is not decoration: the restricted Pod Security Standard
+  # enforced on this namespace rejects the pod without it, exactly as it does
+  # for coderd's own securityContext above.
+  initContainers:
+    - name: cloud-sql-proxy
+      image: "${cloudsql_proxy_image}"
+      restartPolicy: Always
+      args:
+        - "--private-ip"
+        - "--structured-logs"
+        - "--port=5432"
+        - "--health-check"
+        - "--http-address=0.0.0.0"
+        - "--http-port=9801"
+        - "--prometheus"
+        - "--max-sigterm-delay=30s"
+        - "${cloudsql_instance_connection_name}"
+      startupProbe:
+        httpGet:
+          path: /startup
+          port: 9801
+        periodSeconds: 3
+        failureThreshold: 20
+      livenessProbe:
+        httpGet:
+          path: /liveness
+          port: 9801
+        periodSeconds: 30
+        failureThreshold: 3
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          memory: "256Mi"
+%{ endif }
   # Fronted by the Gateway API objects in charts/coder-prereqs, so no
   # NodePort and no classic Ingress.
   service:

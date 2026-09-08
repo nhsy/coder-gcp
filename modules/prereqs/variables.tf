@@ -30,6 +30,12 @@ variable "services" {
     "monitoring.googleapis.com",
     "networksecurity.googleapis.com",
     "secretmanager.googleapis.com",
+    # Enabled unconditionally, even in in-cluster mode. Enabling an API is
+    # idempotent and costs nothing while unused, and gating these two would mean
+    # threading database_mode into a module that otherwise knows nothing about
+    # where the database lives.
+    "servicenetworking.googleapis.com",
+    "sqladmin.googleapis.com",
   ]
 }
 
@@ -52,13 +58,10 @@ variable "coderd_roles" {
   default = [
     "roles/monitoring.metricWriter",
     "roles/secretmanager.secretAccessor",
-  ]
-}
-
-variable "database_roles" {
-  type = list(string)
-  default = [
-    # For the Cloud SQL Auth Proxy. Inert until a Cloud SQL instance exists.
+    # The Cloud SQL Auth Proxy runs as a native sidecar in the coderd pod, so it
+    # shares the pod's Kubernetes service account and therefore this identity --
+    # there is no second account it could authenticate as. Granted
+    # unconditionally: cloudsql.client confers nothing when no instance exists.
     "roles/cloudsql.client",
   ]
 }

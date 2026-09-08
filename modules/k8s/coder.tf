@@ -28,6 +28,12 @@ resource "helm_release" "coder" {
       wildcard_access_url  = var.coder_wildcard_fqdn
       db_secret_name       = kubernetes_secret_v1.coder_db_url[0].metadata[0].name
       workspace_namespace  = kubernetes_namespace_v1.workspaces[0].metadata[0].name
+
+      # The template renders the Auth Proxy sidecar only in cloudsql mode; the
+      # other two are empty strings in in-cluster mode and never interpolated.
+      database_mode                     = var.database_mode
+      cloudsql_proxy_image              = var.cloudsql_proxy_image
+      cloudsql_instance_connection_name = var.cloudsql_instance_connection_name
     })
   ]
 

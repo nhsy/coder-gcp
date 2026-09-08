@@ -119,7 +119,20 @@ digraph coder_on_gke {
 
         postgres [fillcolor = "#E8F5EA" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/sts.png"/></TD>
-          <TD ALIGN="LEFT" BALIGN="LEFT"><B>PostgreSQL</B><BR/><FONT POINT-SIZE="8.5">Helm release + PVC<BR/>seam: database_mode = in-cluster</FONT></TD></TR></TABLE>>]
+          <TD ALIGN="LEFT" BALIGN="LEFT"><B>PostgreSQL</B><BR/><FONT POINT-SIZE="8.5">Helm release + PVC<BR/>database_mode = in-cluster (default)</FONT></TD></TR></TABLE>>]
+
+        // Dashed throughout: the cloudsql half of the seam, built only when
+        // database_mode = "cloudsql". The proxy is a native sidecar, so it is
+        // inside the coderd pod rather than beside it -- drawn as its own node
+        // because it is what holds the connection.
+        sqlproxy [fillcolor = "#FFFFFF" color = "#34A853" style = "filled,rounded,dashed" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+          <TR><TD ALIGN="LEFT" BALIGN="LEFT"><B>Cloud SQL Auth Proxy</B><BR/><FONT POINT-SIZE="8.5">native sidecar in the coderd pod<BR/>database_mode = cloudsql</FONT></TD></TR></TABLE>>]
+
+        // Same row, in-cluster database on the left: the two are alternatives,
+        // not a chain, and ranking them together is what stops the ortho
+        // router drawing coderd's edge to PostgreSQL through the sidecar.
+        { rank = same; postgres; sqlproxy }
+        postgres -> sqlproxy [style = invis]
       }
 
       subgraph cluster_ns_ws {
@@ -194,6 +207,9 @@ digraph coder_on_gke {
         <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/secret-manager.png"/></TD>
         <TD ALIGN="LEFT" BALIGN="LEFT"><B>Secret Manager</B><BR/><FONT POINT-SIZE="8.5">owner identity</FONT></TD></TR></TABLE>>]
 
+      sql [fillcolor = "#FFFFFF" color = "#5F6B7A" style = "filled,rounded,dashed" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+        <TR><TD ALIGN="LEFT" BALIGN="LEFT"><B>Cloud SQL</B><BR/><FONT POINT-SIZE="8.5">private IP only · no public address<BR/>Private Service Access peering<BR/>database_mode = cloudsql</FONT></TD></TR></TABLE>>]
+
       hairpin [
         label     = "in-cluster calls to the public URL hairpin\nout via these NAT IPs and back through\nCloud Armor — hence the allowlist"
         shape     = note
@@ -219,7 +235,9 @@ digraph coder_on_gke {
   postgres -> vm [style = invis]
   postgres -> nat [style = invis]
 
-  coderd -> postgres [label = "  system of record"]
+  coderd -> postgres [label = "  system of record\n  (in-cluster mode)"]
+  coderd -> sqlproxy [label = "  127.0.0.1:5432", style = dashed]
+  sqlproxy -> sql [label = "  IAM auth · TLS 1.3\n  over PSA", style = dashed]
 
   coderd -> ws1 [label = "  provision", style = dashed]
   ws1 -> coderd [label = "  agent dials out\n  (no inbound ports)"]

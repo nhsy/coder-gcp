@@ -10,6 +10,10 @@ vars:
     sh: awk -F'"' '/^region/ {print $2}' environments/dev.tfvars
   DOMAIN:
     sh: awk -F'"' '/^dns_domain/ {print $2}' environments/dev.tfvars
+  # Empty on an in-cluster deployment, where database_mode is left unset rather
+  # than written out -- cloudsql-status.sh defaults it to match var.database_mode.
+  DATABASE_MODE:
+    sh: awk -F'"' '/^database_mode/ {print $2}' environments/dev.tfvars
   ADMIN_EMAIL:
     sh: awk -F'"' '/^coder_admin_email/ {print $2}' environments/dev.tfvars
   ADMIN_USERNAME:
@@ -196,6 +200,17 @@ tasks:
     deps: ["validate"]
     cmd: terraform apply -var-file={{.TFVARS}} -target=module.network {{.CLI_ARGS}}
 
+  # Only builds anything when database_mode = "cloudsql"; module.cloudsql is
+  # created with var.create false otherwise, so this is a no-op in the default
+  # in-cluster mode rather than a task that must be skipped. It sits between
+  # network and gke because the instance hangs off the VPC's Private Service
+  # Access peering and has nothing to do with the cluster -- coderd reaches it
+  # through the Auth Proxy sidecar, which is a module.k8s concern.
+  cloudsql:
+    desc: "Phase 2b: Cloud SQL instance, PSA peering and database user (cloudsql mode only)"
+    deps: ["validate"]
+    cmd: terraform apply -var-file={{.TFVARS}} -target=module.cloudsql {{.CLI_ARGS}}
+
   gke:
     desc: "Phase 3: GKE cluster and node pools"
     deps: ["validate"]
@@ -213,7 +228,10 @@ tasks:
 
   # The phases between the two seams that actually need a human: DNS delegation
   # after prereqs, and `task credentials` after gke. Nothing separates network,
-  # gke and monitoring, so they are one apply rather than three approvals.
+  # cloudsql, gke and monitoring, so they are one apply rather than four
+  # approvals -- and module.cloudsql is empty in the default in-cluster mode,
+  # so carrying it here costs a plan line and keeps `task infra` one task for
+  # both database modes with no branching.
   #
   # Targeting is cumulative, so module.prereqs comes along with the apply --
   # which is exactly why delegation is checked first. Without it this task
@@ -221,7 +239,7 @@ tasks:
   # sequence that is not Terraform's to do, and the omission would not surface
   # until `task k8s` left a certificate in PROVISIONING with no useful error.
   infra:
-    desc: "Phases 2-3 and 6: network, GKE and monitoring, then cluster credentials"
+    desc: "Phases 2-3 and 6: network, Cloud SQL, GKE and monitoring, then credentials"
     deps: ["validate"]
     cmds:
       # A gate, not a report -- it exits non-zero and stops the apply. Run as a
@@ -234,6 +252,7 @@ tasks:
       - >-
         terraform apply -var-file={{.TFVARS}}
         -target=module.network
+        -target=module.cloudsql
         -target=module.gke
         -target=module.monitoring
         {{.CLI_ARGS}}
@@ -327,7 +346,19 @@ tasks:
   # still comes last, so `task destroy -- -refresh=false` works as before.
   #
   # `deletion_protection` on the cluster (gke.tf) blocks the module.gke step of
-  # either task until it is flipped in the tfvars.
+  # either task until it is flipped in the tfvars. In cloudsql mode
+  # `cloudsql_deletion_protection` does the same to the module.cloudsql step,
+  # and it takes both flags -- the Terraform-side one and the API-side
+  # settings.deletion_protection_enabled -- to let an instance go.
+  #
+  # The module.cloudsql step in both is not strictly required: the untargeted
+  # sweep and the module.network target each reach the instance as a dependent,
+  # and the module's own deletion policies -- REMOVE_PEERING on the service
+  # networking connection, ABANDON on the SQL user -- are what actually let the
+  # peering go. It is there to make the ordering deterministic: the instance
+  # goes before the peering that carries its address, in a step of its own,
+  # where a stall would be legible rather than buried in a sweep. A no-op in
+  # in-cluster mode, where the module holds nothing.
   ###
 
   # First step of both teardowns, and the reason either completes in one run.
@@ -355,6 +386,7 @@ tasks:
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -auto-approve {{.CLI_ARGS}}
 
   # Everything except prereqs. The last command targets module.network rather
@@ -377,6 +409,7 @@ tasks:
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.network -auto-approve {{.CLI_ARGS}}
 
   ###
@@ -412,7 +445,7 @@ tasks:
   # reference: a failing delegation-check would otherwise abort the run at the
   # first heading, which is precisely the case this exists to report on.
   status:
-    desc: Summarise deployment health -- DNS delegation, certificate, Gateway, pods, endpoint
+    desc: Summarise deployment health -- delegation, certificate, Gateway, database, pods, endpoint
     cmds:
       - cmd: echo "== DNS delegation =="
         silent: true
@@ -425,6 +458,10 @@ tasks:
       - cmd: echo "== Gateway =="
         silent: true
       - cmd: task gateway-status
+        ignore_error: true
+      - cmd: echo "== Database =="
+        silent: true
+      - cmd: task cloudsql-status
         ignore_error: true
       - cmd: echo "== Pods =="
         silent: true
@@ -517,6 +554,19 @@ tasks:
       fi
 
       echo "${out}"
+
+  # Both halves of the cloudsql path in one screen: the managed instance from
+  # gcloud, and the Auth Proxy sidecar's log from the coderd pod, which is
+  # where a wrong connection name or a missing cloudsql.client shows up. Says
+  # so and exits 0 in the default in-cluster mode, where there is no instance.
+  #
+  # The mode is passed in rather than left to the script to infer from what it
+  # finds. Without it, an absent instance and a deployment that never wanted one
+  # are the same observation -- so a failed or not-yet-applied instance reported
+  # itself as in-cluster mode, on the one task whose job is to surface it.
+  cloudsql-status:
+    desc: Cloud SQL instance state, addresses and Auth Proxy sidecar health
+    cmd: ./scripts/cloudsql-status.sh {{.PROJECT}} {{.NAMESPACE}} {{.DATABASE_MODE}}
 
   # A gate, unlike `task status`, which lists the same pods and judges nothing.
   # Waits on coderd specifically: PostgreSQL is a helm_release with

@@ -18,10 +18,6 @@ output "node_service_account_emails" {
   value = { for k, v in google_service_account.nodes : k => v.email }
 }
 
-output "database_service_account_email" {
-  value = google_service_account.database.email
-}
-
 output "coderd_service_account_email" {
   value = google_service_account.coderd.email
 }

@@ -141,3 +141,42 @@ variable "database_mode" {
     error_message = "database_mode must be one of: in-cluster, cloudsql."
   }
 }
+
+###
+# Cloud SQL. Every value is empty in in-cluster mode, where module.cloudsql has
+# no instances and its outputs are null; postgres.tf only reads them on the
+# cloudsql branch.
+###
+variable "cloudsql_instance_connection_name" {
+  type    = string
+  default = ""
+}
+
+variable "cloudsql_database_name" {
+  type    = string
+  default = ""
+}
+
+variable "cloudsql_username" {
+  type    = string
+  default = ""
+}
+
+variable "cloudsql_password" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "cloudsql_proxy_image" {
+  type    = string
+  default = ""
+
+  validation {
+    # Same hazard as the workspace image: a rolling tag in the database path
+    # means two nodes can run different proxy builds. The empty default is
+    # allowed because in-cluster mode renders no sidecar at all.
+    condition     = var.cloudsql_proxy_image == "" || (can(regex(":", var.cloudsql_proxy_image)) && !endswith(var.cloudsql_proxy_image, ":latest"))
+    error_message = "cloudsql_proxy_image must carry an explicit, non-latest tag."
+  }
+}

@@ -23,7 +23,8 @@ Generated from [`architecture.dot`](architecture.dot) — see the [README](../RE
 | Workspace agent | Process inside each workspace pod | Dials out to `coderd`; workspaces need no inbound ports. |
 | Workspace (pod) | Deployment + PVC | Created by the Terraform template in `coder-templates/kubernetes`. |
 | Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce`. Off-cluster, so unaffected by node pool scaling. |
-| PostgreSQL | Helm release, single primary + PVC | System of record. Swappable for Cloud SQL — see [§7](#7-data-layer). |
+| PostgreSQL | Helm release, single primary + PVC, or a private-IP Cloud SQL instance | `var.database_mode` selects which. The variable defaults to `in-cluster`; `environments/dev.tfvars` sets `cloudsql` — see [§7](#7-data-layer). |
+| Cloud SQL Auth Proxy | Native sidecar in the `coderd` pod | Only in `cloudsql` mode. Holds the connection to the instance; `coderd` reaches it on `127.0.0.1:5432`. |
 
 ---
 
@@ -37,8 +38,7 @@ Service accounts are created in `modules/prereqs`. No service account keys exist
 |---|---|---|
 | `coder-node-control-<id>` | `control` node pool | `artifactregistry.reader`, `logging.logWriter`, `monitoring.metricWriter`, `stackdriver.resourceMetadata.writer` |
 | `coder-node-workspaces-<id>` | `workspaces` node pool | same set |
-| `coderd-<id>` | KSA `coder/coder` via Workload Identity | `secretmanager.secretAccessor`, `monitoring.metricWriter` |
-| `coder-db-<id>` | Cloud SQL Auth Proxy (unused until the migration) | `cloudsql.client` |
+| `coderd-<id>` | KSA `coder/coder` via Workload Identity | `secretmanager.secretAccessor`, `monitoring.metricWriter`, `cloudsql.client` |
 | *(none)* | — | The default Compute Engine service account is deliberately unused; it is over-privileged for node identity. |
 
 ### One node identity per pool
@@ -69,6 +69,7 @@ Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` 
 | Proxy subnet | `10.66.0.0/23` | `GLOBAL_MANAGED_PROXY`, for the external ALB |
 | Control plane | `172.16.0.32/28` | Private endpoint |
 | Cloud NAT | Static, `nat_ip_count` addresses (default 2) | Egress for private nodes |
+| PSA allocation | `10.67.0.0/22` | `cloudsql` mode only; the range Cloud SQL draws its private IP from |
 
 ### Static NAT addresses are load-bearing
 
@@ -250,26 +251,38 @@ On an `e2-standard-2` the same 4 CPU / 8 GiB option was unservable in both dimen
 
 ## 7. Data layer
 
-PostgreSQL runs in-cluster: Bitnami chart `15.5.38`, single primary, PVC on the `coder-workspace-ssd` StorageClass, scheduled onto the control pool with a matching toleration.
+In the default `in-cluster` mode PostgreSQL runs as a pod: Bitnami chart `15.5.38`, single primary, PVC on the `coder-workspace-ssd` StorageClass, scheduled onto the control pool with a matching toleration.
 
 The image is pinned to `bitnamilegacy/postgresql:16.4.0-debian-12-r9`. Since August 2025 the primary Bitnami catalogue publishes only a rolling `latest` tag for free use, which is not reproducible. Chart `15.5.38` ships PostgreSQL 16.4.0, matching the reference architecture's PG16 baseline and the pinned tag.
 
 ### The Cloud SQL seam
 
-`coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. Migrating to Cloud SQL means changing `modules/k8s/postgres.tf` and the value of that secret — `coder.tf` is untouched. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch.
+`coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch, and the two modes are deliberately close to identical on the cluster side: the same secret, under the same key, consumed by the same `secretKeyRef` in the same `env:` block. Only the host inside the URL differs — `postgres-postgresql.coder.svc.cluster.local` in one, `127.0.0.1:5432` in the other. `modules/k8s/coder.tf` is untouched by the switch, which is the point of the seam and the reason it can be flipped with one line of tfvars.
 
-The in-cluster database needs no Google identity at all: it is a pod with a PVC and never calls a Google API. What Cloud SQL needs depends on how it is reached:
+Cloud SQL itself lives in `modules/cloudsql`, not in `modules/k8s/postgres.tf`. An instance, its Private Service Access peering and its IAM are Google resources rather than Kubernetes ones, so putting them behind the `kubernetes` and `helm` providers would make the database unapplyable until the cluster exists — the wrong dependency for the layer that holds the system of record. The module needs `google` and `random` only, and every resource in it carries `count = var.create ? 1 : 0` with the root setting `create = var.database_mode == "cloudsql"`. In the default mode it holds nothing and plans as nothing.
 
-| Connection method | Identity required |
-|---|---|
-| Private IP + password auth (what §8.1 of the reference design specifies) | None — direct over Private Service Access, password stays in the secret |
-| Private IP + IAM database auth | `cloudsql.client` + `cloudsql.instanceUser` |
-| Auth Proxy sidecar in the coderd pod | `cloudsql.client`, on whichever identity the pod runs as |
-| Auth Proxy as its own Deployment | A separate identity |
+The PSA allocation — a `google_compute_global_address` with `purpose = "VPC_PEERING"` and the `google_service_networking_connection` that consumes it — lives in that module too rather than in `modules/network`, even though it is a property of the VPC. That keeps one gate over every Cloud SQL resource and leaves the VPC byte-identical between the two modes, so switching a deployment does not turn up as a network diff. The range is `10.67.0.0/22`, the next free block in the existing scheme rather than a fresh region of the address space (see [§3](#3-network)); `/22` clears Google's `/24` minimum with room for further managed services on the same peering.
 
-`coder-db-<id>` is created ahead of the migration so the proxy never has to borrow `coderd`'s identity. A sidecar sharing the pod service account would inherit `secretmanager.secretAccessor`, which a database proxy has no need for. The account is inert until a Cloud SQL instance exists.
+**The instance has no public IP, and that is hardcoded rather than a variable.** `ipv4_enabled = false` means no public address is ever assigned, so the instance is unreachable from the internet regardless of firewall rules or a mistaken authorised network — there is no `authorized_networks` block at all, since it applies only to the public endpoint and its absence here is a decision rather than an omission. A public IP is not a sizing choice this deployment offers, so it is not exposed as one.
 
-Two decisions are deferred to that migration. Whether `modules/k8s/postgres.tf` remains the right home — a Cloud SQL instance, its PSA peering and its IAM are not Kubernetes resources, and probably belong in `modules/database` with `modules/k8s` consuming only the secret. And whether the proxy runs as a sidecar or a standalone Deployment, which is what decides how `coder-db-<id>` is bound.
+Four settings on the instance are not the obvious ones and are load-bearing:
+
+- **`settings.edition` is set explicitly to `ENTERPRISE`.** Left unset, the provider defaults PostgreSQL 16 and later to `ENTERPRISE_PLUS`, which accepts only the `db-perf-optimized-N-*` machine types — so the lab's shared-core `db-g1-small` fails at create with `Invalid Tier (...) for (ENTERPRISE_PLUS) Edition` — as would `db-custom-1-3840`, the dedicated-core step up. The edition and the tier have to be chosen together, and the default chooses one of them for you.
+- **`ip_configuration.allocated_ip_range` names the PSA address.** Without it Google picks whichever allocation happens to exist on the VPC, which is correct here only by luck and stops being so the moment a second managed service reserves a range.
+- **`settings[0].disk_size` is in `ignore_changes`.** `disk_autoresize` is on, so the instance grows its own disk, and a literal `disk_size` in the configuration then reads as drift — every later apply plans the disk back down to the declared figure. The variable sets the starting size and nothing more.
+- **Both `deletion_protection` flags come from one variable.** The Terraform-side flag blocks the plan; `settings.deletion_protection_enabled` is the API-side one and blocks the call. A teardown needs both off, so they are never set apart.
+
+Two `deletion_policy` arguments settle the teardown, and both are about a delete rather than an apply. `google_service_networking_connection` carries `REMOVE_PEERING`, so the VPC peering is actually torn down with the connection instead of being left behind to block the next build's PSA setup. `google_sql_user` carries `ABANDON`, because a PostgreSQL role that owns objects cannot be dropped through the API — Terraform would otherwise try to delete the user ahead of the instance and fail on a database it is about to destroy anyway.
+
+`coderd` reaches the instance through a **Cloud SQL Auth Proxy native sidecar** — an init container with `restartPolicy: Always`, so it starts before `coderd` and terminates after it. A pod can in principle dial the private IP directly, and the reference design does, but that depends on the peering exporting routes for the pod CIDR and on GKE's IP masquerade behaviour for RFC1918 destinations; the proxy is IAM-authenticated, holds TLS 1.3 to the instance, and depends on neither. A standalone proxy Deployment was the other option and is worse on its own terms: it puts cleartext PostgreSQL on the cluster network and gives every pod in the namespace a path to the database.
+
+That choice is what decides the identity. A sidecar shares the pod, therefore the Kubernetes service account, therefore the Google one — so `roles/cloudsql.client` is held by `coderd-<id>` and the `coder-db-<id>` account that earlier versions of this document reserved for a standalone proxy has been deleted rather than left inert. A second identity cannot be used in this shape, and an unused one is a claim about the architecture that is no longer true. The grant is unconditional: `cloudsql.client` confers nothing when there is no instance to connect to.
+
+Nothing else is needed for Workload Identity. `modules/k8s` already annotates the `coder` KSA to the `coderd` GSA and grants `workloadIdentityUser`, and every node pool sets `workload_metadata_config { mode = "GKE_METADATA" }`, so the sidecar authenticates with no additional wiring.
+
+**The password stays in the `coder-db-url` Kubernetes Secret in both modes.** Terraform generates it with `random_password`, exactly as the in-cluster release already does, and writes it into the URL. Mounting it from Secret Manager through the CSI add-on instead is a real hardening step and a known one — it needs a cluster add-on, a `SecretProviderClass` and a `/bin/sh` wrapper overriding the chart's `command`, and it would make the two modes diverge sharply for a secret that is already only readable by the `coder` namespace. It is deferred on that basis, not overlooked. The password is also in `terraform.tfstate`, which is true of the in-cluster database today; the state file is local and gitignored.
+
+Data does not migrate between the modes in either direction. Switching a live deployment points `coderd` at an empty database, and switching back points it at whatever the in-cluster volume still holds. The seam is a build-time choice, not a migration path.
 
 ### Storage
 
@@ -277,7 +290,7 @@ Two decisions are deferred to that migration. Whether `modules/k8s/postgres.tf` 
 
 A zonal disk pins its workspace to one zone for the workspace's lifetime. This is accepted: regional PD costs more with no benefit for development data.
 
-**The database is the single-zone component of this deployment.** Its PVC pins it regardless of how the control pool spreads, so losing that zone means restoring from backup rather than failing over. That is the honest limit of in-cluster PostgreSQL, and the clearest argument for the Cloud SQL migration. Workspace home directories are likewise not durable — code is expected to live in git.
+**The in-cluster database is the single-zone component of this deployment.** Its PVC pins it regardless of how the control pool spreads, so losing that zone means restoring from backup rather than failing over. That is the honest limit of PostgreSQL as a pod, and the reason the Cloud SQL seam exists — though the lab sizing in `dev.tfvars` is `ZONAL` and buys nothing here on that axis until it is set to `REGIONAL`, which is a one-line change and a doubled bill. Workspace home directories are likewise not durable — code is expected to live in git.
 
 ---
 
@@ -420,6 +433,7 @@ The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot
 |---|---|
 | 1 | `module.prereqs` |
 | 2 | `module.network` |
+| 2b | `module.cloudsql` — empty unless `database_mode = "cloudsql"` |
 | 3 | `module.gke` |
 | 4-5 | `module.k8s` |
 | 6 | `module.monitoring` |
@@ -451,13 +465,13 @@ The deployment starts with no users, and a template push needs a session, so `ta
 
 ### Health report
 
-`task status` composes the individual checks — delegation, certificate, Gateway objects, the pods in both namespaces via `scripts/pod-health.sh`, the public endpoint — into one screen, and runs every section even when an earlier one fails, because the first failure is usually explained by a later line. It exits 0 regardless: a report rather than a gate, so nothing can depend on it.
+`task status` composes the individual checks — delegation, certificate, Gateway objects, the database, the pods in both namespaces via `scripts/pod-health.sh`, the public endpoint — into one screen, and runs every section even when an earlier one fails, because the first failure is usually explained by a later line. It exits 0 regardless: a report rather than a gate, so nothing can depend on it.
 
 ### Teardown
 
 Both teardown tasks open with `task gateway-teardown`, and it is what lets either complete in one run. `charts/coder-prereqs` attaches the Cloud Armor policy to a backend service the GKE Gateway controller creates and owns — the `gkegw1-*` one — and `helm uninstall` returns when the API server accepts deletion of the Gateway CR, not when the controller has finished tearing the load balancer down. Terraform's ordering is already correct, but it reaches `google_compute_security_policy` while that backend service still references it, and GCP answers `resourceInUseByAnotherResource`. That is a rejection rather than a stall, so the resource's 30-minute delete timeout never applies and Terraform does not retry. The task therefore uninstalls the Gateway chart on its own and polls with `scripts/gateway-teardown.sh` until nothing references the policy. The script is gcloud-only, for the same reason `kubectl` and `helm` are optional tools; a failed lookup is fatal rather than empty, because `gcloud compute backend-services list` answers an unreachable project with no rows and exit status 0 — indistinguishable from the success case, and reading it as "the policy is free" would wave the destroy straight into the error the script exists to prevent.
 
-`task destroy` then targets `monitoring`, `k8s` and `gke` in turn, then sweeps untargeted. `task destroy:lite` is the same shape but ends at `-target=module.network`, which leaves `modules/prereqs` standing — targeting in a destroy plan reaches a target's *dependents*, never its dependencies. The DNS zone survives with its delegation intact, so a rebuild skips the registrar step. It preserves nothing inside the cluster: the database, its users, every workspace and the certificate all go with `module.k8s`, so a rebuild still waits on Certificate Manager.
+`task destroy` then targets `monitoring`, `k8s`, `gke` and `cloudsql` in turn, then sweeps untargeted. The `cloudsql` step is not strictly required — the untargeted sweep reaches the instance, as does `-target=module.network`, since it is a dependent of the VPC — and the peering hazard behind it is already handled in the module by `REMOVE_PEERING` and `ABANDON` (see [§7](#7-data-layer)). It is there to make the ordering deterministic rather than to avoid a failure: the instance goes before the connection that carries its address, visibly and in its own step, which is what makes a stalled teardown readable if one ever happens. Both `deletion_protection` flags on the instance have to be off for it to succeed, and that is the step's real gate. `task destroy:lite` is the same shape but ends at `-target=module.network`, which leaves `modules/prereqs` standing — targeting in a destroy plan reaches a target's *dependents*, never its dependencies. The DNS zone survives with its delegation intact, so a rebuild skips the registrar step. It preserves nothing inside the cluster: the database, its users, every workspace and the certificate all go with `module.k8s`, so a rebuild still waits on Certificate Manager.
 
 ### Provider versions
 
@@ -501,7 +515,7 @@ Every other API in [§2](#2-project-and-identity) is declared in `modules/prereq
 
 | Reference architecture | This build | Reason |
 |---|---|---|
-| Cloud SQL, regional HA, private IP | In-cluster PostgreSQL via Helm | Lab scope; isolated behind the `database_mode` seam |
+| Cloud SQL, regional HA, private IP | Private-IP Cloud SQL at lab sizing (`ZONAL`, no PITR); `database_mode = "in-cluster"` falls back to PostgreSQL via Helm | Only the HA sizing diverges — `REGIONAL` with PITR is a tfvars edit. The in-cluster mode is retained as a no-cost path, not as the default |
 | `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
 | 3 node pools incl. provisioner, optional GPU | 2 pools | External provisioners need a Premium licence |
 | `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a tfvars change |
@@ -525,6 +539,7 @@ Approximately **$400/month** at idle:
 | Regional GKE control plane fee | ~$75 |
 | NAT addresses, load balancer | ~$25 |
 | Workspace pool | $0 at zero; ~$100/node/month when running |
+| Cloud SQL, `cloudsql` mode only | ~$17/month at `db-g1-small`, `ZONAL`, 20 GB — the tier `coder_edition = "community"` selects. Premium selects `db-custom-1-3840` at ~$50, which is also the floor for `REGIONAL` |
 
 Collapsing the control pool to a single zone via `node_locations` takes this to roughly $100/month at the cost of the HA posture in [§5](#5-compute). Destroying between sessions is the real control.
 

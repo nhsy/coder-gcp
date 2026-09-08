@@ -1,10 +1,11 @@
 ###
-# In-cluster PostgreSQL.
+# In-cluster PostgreSQL, and the connection URL both database modes share.
 #
-# This is the swappable database seam. Coder consumes a connection URL from a
-# Kubernetes secret and does not care where the database lives, so migrating to
-# Cloud SQL means changing this file and the secret below -- nothing in
-# coder.tf. Set database_mode = "cloudsql" when that lands.
+# The swappable seam has landed: with database_mode = "cloudsql" the instance
+# itself lives in modules/cloudsql and the Helm release below drops out, but
+# the artefact coderd reads does not change. This file owns the in-cluster
+# release plus the URL construction for either mode -- nothing in coder.tf
+# knows which one is in play.
 #
 # Chart 15.5.38 ships PostgreSQL 16.4.0, matching the architecture's PG16
 # baseline. The image is pinned to the bitnamilegacy mirror: as of Aug 2025 the
@@ -36,7 +37,7 @@ resource "helm_release" "postgres" {
       image_tag        = var.postgres_image_tag
       database         = var.postgres_database
       username         = var.postgres_username
-      password         = random_password.postgres[0].result
+      password         = one(random_password.postgres[*].result)
       storage_class    = kubernetes_storage_class_v1.workspace[0].metadata[0].name
       storage_size     = var.postgres_storage_size
       cpu_request      = var.postgres_resources.cpu_request
@@ -47,20 +48,34 @@ resource "helm_release" "postgres" {
 }
 
 locals {
-  postgres_host = var.create && var.database_mode == "in-cluster" ? "postgres-postgresql.${var.namespace}.svc.cluster.local" : ""
+  # In cloudsql mode the host is the Auth Proxy sidecar listening on loopback
+  # inside the coderd pod, so sslmode=disable is correct rather than lax: the
+  # hop it describes never leaves the pod, and the proxy holds the TLS 1.3
+  # connection out to the instance.
+  postgres_host = var.database_mode == "in-cluster" ? "postgres-postgresql.${var.namespace}.svc.cluster.local" : "127.0.0.1"
 
-  postgres_url = var.create && var.database_mode == "in-cluster" ? format(
+  # The three parts of the URL that differ by mode. one() rather than [0] on
+  # the password: random_password.postgres has no instance in cloudsql mode,
+  # and an index into an empty list errors even on the branch of a conditional
+  # that is not taken.
+  db_username = var.database_mode == "in-cluster" ? var.postgres_username : var.cloudsql_username
+  db_name     = var.database_mode == "in-cluster" ? var.postgres_database : var.cloudsql_database_name
+  db_password = var.database_mode == "in-cluster" ? one(random_password.postgres[*].result) : var.cloudsql_password
+
+  postgres_url = var.create ? format(
     "postgres://%s:%s@%s:5432/%s?sslmode=disable",
-    var.postgres_username,
-    random_password.postgres[0].result,
+    local.db_username,
+    local.db_password,
     local.postgres_host,
-    var.postgres_database,
+    local.db_name,
   ) : ""
 }
 
 ###
-# The single artefact coderd reads. Swapping to Cloud SQL replaces the value
-# here and leaves the Helm release untouched.
+# The single artefact coderd reads, created in both modes -- only the host in
+# the URL differs. Gated on var.create alone, which is now correct: before the
+# URL was built for either mode this secret was created with an empty string in
+# cloudsql mode, and coderd started with no database.
 ###
 resource "kubernetes_secret_v1" "coder_db_url" {
   count = var.create ? 1 : 0

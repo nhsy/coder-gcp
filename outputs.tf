@@ -85,3 +85,15 @@ output "alert_policies" {
   description = "Cloud Monitoring alert policies watching the Coder control plane"
   value       = module.monitoring.alert_policy_names
 }
+
+# Null in in-cluster mode. The password is deliberately not exposed: it reaches
+# coderd through the coder-db-url Kubernetes secret and nothing else needs it.
+output "cloudsql_instance_connection_name" {
+  description = "Connection name the Auth Proxy sidecar dials, in project:region:instance form"
+  value       = try(module.cloudsql.instance_connection_name, null)
+}
+
+output "cloudsql_private_ip_address" {
+  description = "Private address of the Cloud SQL instance, reachable only over the VPC peering. The instance has no public address"
+  value       = try(module.cloudsql.private_ip_address, null)
+}

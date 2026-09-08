@@ -139,8 +139,29 @@ variable "coder_edition" {
   }
 }
 
+# The edition-to-replica pairing, as data rather than as a conditional -- the
+# same shape as cloudsql_tier_by_edition, and for the same reason: a new
+# edition is a map entry, not another branch in main.tf.
+variable "coder_replicas_by_edition" {
+  description = "coderd replica count per Coder edition. Community runs one because extra replicas cannot coordinate without a licence; premium runs three, Coder's validated-architecture floor"
+  type        = map(number)
+
+  default = {
+    community = 1
+    premium   = 3
+  }
+
+  # Every edition var.coder_edition accepts has to resolve to a count, or the
+  # lookup in main.tf fails at plan with a bare index error rather than naming
+  # the gap.
+  validation {
+    condition     = length(setsubtract(["community", "premium"], keys(var.coder_replicas_by_edition))) == 0
+    error_message = "coder_replicas_by_edition must have a key for every edition coder_edition accepts: \"community\" and \"premium\"."
+  }
+}
+
 variable "coder_replicas" {
-  description = "Override for the coderd replica count. Leave null to derive it from coder_edition, which is the intended path"
+  description = "Override for the coderd replica count. Leave null to take the value coder_replicas_by_edition holds for the selected coder_edition, which is the intended path"
   type        = number
   default     = null
 }
@@ -222,4 +243,129 @@ variable "deletion_protection" {
   description = "Block accidental deletion of the GKE cluster"
   type        = bool
   default     = false
+}
+
+###
+# Database. in-cluster runs PostgreSQL as a Helm release on the control pool;
+# cloudsql runs a private-IP Cloud SQL instance reached through an Auth Proxy
+# sidecar in the coderd pod. Both modes deliver the connection URL through the
+# same coder-db-url Kubernetes secret, so coderd is unaware of the difference.
+#
+# Data does not migrate between the modes in either direction. Switching an
+# existing deployment starts from an empty database.
+###
+variable "database_mode" {
+  description = "Where the Coder database lives. in-cluster is a Helm-released PostgreSQL; cloudsql is a private-IP Cloud SQL instance"
+  type        = string
+  default     = "in-cluster"
+
+  validation {
+    condition     = contains(["in-cluster", "cloudsql"], var.database_mode)
+    error_message = "database_mode must be one of: in-cluster, cloudsql."
+  }
+}
+
+variable "cloudsql_database_version" {
+  description = "PostgreSQL major version for the Cloud SQL instance. Matches the version the in-cluster chart runs"
+  type        = string
+  default     = "POSTGRES_16"
+}
+
+# PostgreSQL 16 and later default to ENTERPRISE_PLUS, which accepts only the
+# db-perf-optimized-N-* machine types -- so the lab's db-custom-* tier needs
+# ENTERPRISE stated explicitly or the instance fails to create.
+variable "cloudsql_edition" {
+  description = "Cloud SQL edition. ENTERPRISE is required for shared-core and db-custom-* tiers"
+  type        = string
+  default     = "ENTERPRISE"
+}
+
+# The edition-to-tier pairing, as data rather than as a conditional. Adding an
+# edition is a change to this map and to var.coder_edition's validation, not to
+# the expression in main.tf that reads it -- the same reason node_pools is one
+# map variable rather than a set of per-pool arguments.
+variable "cloudsql_tier_by_edition" {
+  description = "Cloud SQL machine type per Coder edition. Community runs one coderd replica and can sit on a burstable shared core; premium runs three, and three times the provisioner load wants a dedicated one"
+  type        = map(string)
+
+  default = {
+    community = "db-g1-small"
+    premium   = "db-custom-1-3840"
+  }
+
+  # Every edition var.coder_edition accepts has to resolve to a tier, or the
+  # lookup in main.tf fails at plan with an unhelpful index error rather than
+  # naming the gap.
+  validation {
+    condition     = length(setsubtract(["community", "premium"], keys(var.cloudsql_tier_by_edition))) == 0
+    error_message = "cloudsql_tier_by_edition must have a key for every edition coder_edition accepts: \"community\" and \"premium\"."
+  }
+}
+
+# Null by default: the tier comes from the map above, keyed by coder_edition.
+# Set this to pin a machine type the edition would not have chosen.
+variable "cloudsql_tier" {
+  description = "Machine type for the Cloud SQL instance. Null takes the value cloudsql_tier_by_edition holds for the selected coder_edition"
+  type        = string
+  default     = null
+}
+
+variable "cloudsql_availability_type" {
+  description = "ZONAL for a single-zone instance, REGIONAL for a synchronous standby in a second zone. REGIONAL is the production shape and roughly doubles the cost"
+  type        = string
+  default     = "ZONAL"
+}
+
+variable "cloudsql_disk_size" {
+  description = "Size of the Cloud SQL data disk in GB. A floor rather than a ceiling: the disk autoresizes and is never planned back down"
+  type        = number
+  default     = 20
+}
+
+variable "cloudsql_backup_start_time" {
+  description = "HH:MM UTC at which the daily Cloud SQL backup window opens"
+  type        = string
+  default     = "03:00"
+}
+
+variable "cloudsql_pitr_enabled" {
+  description = "Retain write-ahead logs for point-in-time recovery. Off for the lab; enabling it after creation restarts the instance"
+  type        = bool
+  default     = false
+}
+
+variable "cloudsql_deletion_protection" {
+  description = "Block deletion of the Cloud SQL instance, both in Terraform and through the API. Both flags are driven from this one value, and both must be false before a teardown"
+  type        = bool
+  default     = false
+}
+
+# The next free block in the existing scheme, between the proxy subnet
+# (10.66.0.0/23) and the workspace subnet (10.68.0.0/22), keeping one second
+# octet per purpose the way every other range here is assigned. This is a
+# private services access allocation, not a subnet: Google carves the instance's
+# address out of it on the producer side of the VPC peering, and nothing in this
+# VPC is ever given an address from it. /22 clears Google's /24 minimum with room
+# for further managed services; widen it in tfvars for the conventional /16,
+# since nothing above 10.80 is taken.
+variable "cloudsql_psa_cidr" {
+  description = "First address of the range reserved for private services access peering"
+  type        = string
+  default     = "10.67.0.0"
+}
+
+variable "cloudsql_psa_prefix_length" {
+  description = "Prefix length of the private services access allocation. /24 is Google's minimum"
+  type        = number
+  default     = 22
+}
+
+# Pinned, and validated against :latest in modules/k8s for the same reason the
+# workspace image is: the proxy sits directly in the database path, and a
+# floating tag there means a pod restart can change what terminates coderd's
+# only connection to its data.
+variable "cloudsql_proxy_image" {
+  description = "Cloud SQL Auth Proxy image run as a native sidecar in the coderd pod. Must be a pinned tag"
+  type        = string
+  default     = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.25.4"
 }

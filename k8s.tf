@@ -30,5 +30,17 @@ module "k8s" {
   cloud_armour_enabled         = var.cloud_armour_enabled
   cloud_armour_whitelist_cidrs = local.coder_allowed_cidrs
 
-  depends_on = [module.gke]
+  # module.cloudsql holds no instances in in-cluster mode, so each of these
+  # outputs is null there. A null passed to a module input means "use the
+  # declared default", which is the empty string modules/k8s declares, so the
+  # null never reaches the string type constraint. The try() is belt to that
+  # brace: it also covers the outputs being absent altogether.
+  database_mode                     = var.database_mode
+  cloudsql_proxy_image              = var.cloudsql_proxy_image
+  cloudsql_instance_connection_name = try(module.cloudsql.instance_connection_name, "")
+  cloudsql_database_name            = try(module.cloudsql.database_name, "")
+  cloudsql_username                 = try(module.cloudsql.username, "")
+  cloudsql_password                 = try(module.cloudsql.password, "")
+
+  depends_on = [module.gke, module.cloudsql]
 }

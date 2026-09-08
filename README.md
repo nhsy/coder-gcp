@@ -4,7 +4,7 @@ Terraform for a [Coder](https://coder.com) control plane on GKE Standard, with d
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture — what this Terraform creates, and why.
 
-This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools, in-cluster PostgreSQL rather than Cloud SQL. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
+This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools, and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
 ![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](docs/architecture.png)
 
@@ -22,6 +22,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 |---|---|
 | `modules/prereqs` | Project APIs, public DNS zone, Artifact Registry, service accounts, Secret Manager |
 | `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
+| `modules/cloudsql` | Private-IP Cloud SQL instance, its Private Service Access peering, database and user. Empty unless `database_mode = "cloudsql"` |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
@@ -36,7 +37,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
 task nameservers           # register these at your registrar before continuing
 task all                   # everything else, then two health waits
-task status                # confirm DNS, certificate, Gateway, pods and endpoint
+task status                # confirm DNS, certificate, Gateway, database, pods and endpoint
 task bootstrap             # owner account, workspace image, workspace template
 task ui                    # copy the owner password and open the dashboard
 ```
@@ -61,7 +62,9 @@ Three things to expect on a first run:
 the zone delegated so a rebuild needs no registrar step. Both open by uninstalling the Gateway
 objects and waiting for GKE to release the Cloud Armor policy attached to the backend service it
 owns — without that wait the policy delete is rejected as still in use and the teardown needs a
-second run.
+second run. Both destroy `module.cloudsql` explicitly before their last step, so the instance goes
+before the peering it draws its address from — ordering rather than necessity, since the module
+already sets the deletion policies that let the peering go with it.
 
 `task test:ci` is the full verification gate and what CI calls.
 
@@ -88,6 +91,26 @@ task coder:delete -- <name>
 The pod template needs its image mirrored first — `var.image` is required and has no default — which
 is why `task bootstrap` runs `workspace-image:mirror` before the push. See
 [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
+
+### The database
+
+`database_mode` in `environments/dev.tfvars` is `in-cluster` or `cloudsql`. The variable defaults to
+`in-cluster` — PostgreSQL as a Helm release in the `coder` namespace, on a PVC pinned to one zone —
+but this lab's tfvars selects `cloudsql`, so the system of record is a private-IP Cloud SQL instance
+in `modules/cloudsql`, reached from `coderd` through a Cloud SQL Auth Proxy sidecar:
+
+```hcl
+database_mode = "cloudsql"    # comment out to fall back to the in-cluster release
+```
+
+The lab sizing beside it is `ZONAL` with no point-in-time recovery; `REGIONAL` and PITR are the
+production shape and are two edits away. `coderd` is unchanged by the switch — both modes hand it the
+same `coder-db-url` secret and differ only in the host inside it — but **nothing migrates between the
+two**, in either direction, so switching a live deployment starts an empty database. `task cloudsql`
+applies the instance on its own, `task cloudsql-status` reports the instance and the sidecar's log
+together, and `task status` includes the same line. See
+[§7](docs/ARCHITECTURE.md#7-data-layer) for why the proxy is a sidecar and why the instance never
+gets a public IP.
 
 ### Node pool scaling
 
