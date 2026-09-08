@@ -373,13 +373,18 @@ inside `google-startup-scripts.service` and systemd reaps that cgroup's survivor
 `nvidia-smi` banner goes to the serial console because a workspace that registers with **no** GPU
 looks healthy in the dashboard, and that banner is the only thing that tells the two apart.
 
-Two operational consequences follow from the shape rather than from the code. **Quota is the first
-failure, and the metric is not named after the GPU**: it is `GPUS_PER_GPU_FAMILY`
-(`compute.googleapis.com/gpus_per_gpu_family`), carrying `gpu_family:NVIDIA_RTX_PRO_6000` as a
-*dimension*, so searching the console for the family name finds nothing. It starts at zero — not
-merely low — and `GPUS_ALL_REGIONS` applies globally on top. `task bootstrap` pushes the template
-regardless, so a build rejected naming the family is a quota grant, not a fault. And **cost is a different order to
-the rest of this document**; see [§13](#13-cost).
+Two operational consequences follow from the shape rather than from the code. **The instance is
+Spot, and quota is why.** Standard G4 capacity draws on `GPUS_PER_GPU_FAMILY`
+(`compute.googleapis.com/gpus_per_gpu_family`, carrying `gpu_family:NVIDIA_RTX_PRO_6000` as a
+*dimension*, so searching the console for the family name finds nothing), which starts at zero — not
+merely low — and whose increase is reviewed rather than granted. Spot draws on
+`PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS`, which carries a non-zero default limit, so the template
+builds on a project that has asked for nothing. The cost is certainty: Compute Engine can reclaim
+the instance at any time, which is why these are described as ephemeral demo machines rather than as
+workspaces to depend on. `instance_termination_action = "STOP"` keeps a reclaim survivable — the
+boot disk persists and the workspace restarts — and `automatic_restart` must be `false`, because
+Compute Engine rejects a Spot instance that asks otherwise. And **cost is a different order to the
+rest of this document**, Spot discount notwithstanding; see [§13](#13-cost).
 
 The startup script hands the agent's `init_script` over **base64-encoded**. Inlining it into
 `bash -c` requires an escaping scheme that survives both Terraform and the shell, and getting it wrong

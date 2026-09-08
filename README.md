@@ -116,58 +116,38 @@ is why `task bootstrap` runs `workspace-image:mirror` before the push. See
 #### Before the first GPU workspace
 
 `gce-gpu-96gb` is `g4-standard-48` — 48 vCPU, 180 GB of memory and one full RTX PRO 6000 Blackwell
-with 96 GB of VRAM — and three things about it are worth knowing before creating one, because
-`task bootstrap` pushes the template whether or not the project can build from it:
+with 96 GB of VRAM — and it is deliberately **ephemeral**, which is the first thing to understand
+about it.
 
-- **Quota is the first failure, and it is not a code fault.** A project starts at a limit of
-  **zero** for this GPU family, so the build is rejected at instance creation — observed, not
-  predicted:
+- **The instance is Spot, and that is what makes the template usable rather than a cost choice.**
+  Standard G4 capacity draws on `GPUS_PER_GPU_FAMILY`, which a project starts at **zero** and which
+  needs an increase request that Google reviews rather than grants. Spot draws on a different
+  quota — `PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS` — which comes with a non-zero default limit. Same
+  card, different quota, and the second one is already there. `task gpu-quota` reports both if you
+  want to look, and `task gpu-quota-request` files an increase for the standard one if you ever
+  need guaranteed capacity.
 
-  ```
-  Quota 'GPUS_PER_GPU_FAMILY' exceeded.  Limit: 0.0 in region europe-west1
-    metric     = compute.googleapis.com/gpus_per_gpu_family
-    dimensions = map[gpu_family:NVIDIA_RTX_PRO_6000 region:europe-west1]
-  ```
+- **Compute Engine can reclaim the instance at any time**, with little or no useful warning. This
+  is a demo lab: a GPU workspace here is for showing a GPU working, running a model, kicking the
+  tyres — **not for work you would be upset to have interrupted**. Treat it as scratch. Code lives
+  in git, exactly as the plain `gce` template assumes.
 
-  The metric is **`GPUS_PER_GPU_FAMILY`**, with the family as a *dimension* — it will not be found
-  by searching the console for `NVIDIA_RTX_PRO_6000` as a metric name. The global
-  `GPUS_ALL_REGIONS` applies as well. Both are increase requests rather than settings.
+- **A reclaim stops the instance, it does not delete it.** `instance_termination_action = "STOP"`
+  means the boot disk and everything on it survives, and the workspace restarts from the dashboard
+  — the same shape as the stop this template already models. What you lose is anything in memory
+  and any running process, not the disk.
 
-  Two tasks cover it:
+- **It shares `europe-west1-b` with everything else**, so nothing about the network, the identity
+  or the failure domain differs from a plain `gce` workspace. `g4-standard-48` is offered in both
+  `-b` and `-c` — checked against the API, since the GPU locations page lists only `-c` and is out
+  of date — but not in `-d`, so the zone is still a real constraint, just not a separate one.
 
-  ```bash
-  task gpu-quota                  # current limit, whether you may ask, any pending request
-  task gpu-quota-request          # file the increase -- one GPU, which is what one VM needs
-  task gpu-quota-request -- 2     # or a different count
-  ```
-
-  Run `task gpu-quota` first. `increase eligible : True` means the request is worth filing; an
-  `ineligibilityReason` of `NOT_ENOUGH_USAGE_HISTORY` or `NO_VALID_BILLING_ACCOUNT` means it is
-  not, and no amount of retrying changes that. After filing, the same task shows the request's
-  preferred against granted value — **a request is not a grant**, and going from zero on a recently
-  released GPU family is reviewed rather than auto-approved.
-
-  `gpu-quota-request` prompts, because a quota preference **cannot be deleted** once created —
-  Google does not support it — so there is no undo. It files exactly what the console's
-  **Edit quota** files; neither route is privileged. If it stalls, quote the request's `traceId` in
-  a support case.
-
-  **Deliberately not Terraform.** `google_cloud_quotas_quota_preference` does exist in the pinned
-  provider, but a green apply means the request was *filed*, not granted — `granted_value` stays 0
-  while `reconciling` is true — and its delete is a no-op, since Google does not support deleting a
-  quota preference at all. A resource that reports success for something that has not happened and
-  cannot be destroyed does not belong in the graph.
-- **It shares `europe-west1-b` with everything else**, so nothing about the network, the
-  identity or the failure domain differs from a plain `gce` workspace. `g4-standard-48` is offered
-  in both `-b` and `-c` — checked against the API, since the GPU locations page lists only `-c` and
-  is out of date — but not in `-d`, so the zone is still a real constraint, just not a separate
-  one.
-- **It costs substantially more than the `e2-standard-2` VM workspaces [§13](docs/ARCHITECTURE.md#13-cost)
-  is written around**, and the usual mitigations do not apply: accelerator-attached machine types
-  earn no sustained-use discount, `task nodepool:stop` does not reach a VM workspace at all, and a
-  *stopped* one still bills for its Hyperdisk, which defaults to 200 GB here. Price the shape in
-  the [pricing calculator](https://cloud.google.com/products/calculator) for your region before
-  leaving one running overnight, and stop it from the dashboard when you are done.
+- **Spot pricing is a large discount on a large machine, not a small bill.** It is still far more
+  than the `e2-standard-2` VM workspaces [§13](docs/ARCHITECTURE.md#13-cost) is written around, and
+  the usual mitigations do not apply: `task nodepool:stop` does not reach a VM workspace at all,
+  and a *stopped* one still bills for its Hyperdisk, which defaults to 200 GB here. Price the shape
+  in the [pricing calculator](https://cloud.google.com/products/calculator) for your region, and
+  delete the workspace rather than leaving it stopped when you are done with the demo.
 
 The first start is also slower than a `gce` one. The Deep Learning VM image installs its NVIDIA
 driver on first boot and then **reboots**, so the startup script runs twice and the instance is

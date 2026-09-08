@@ -156,6 +156,26 @@ link_tutorials() {
 link_tutorials /usr/share/tutorials tutorials
 link_tutorials /home/jupyter/tutorials tutorials-fastai
 
+# nvtop, and only nvtop: an htop-style view of the card, which is the one thing
+# nvidia-smi does not give on its own. `nvidia-smi dmon` scrolls and `-l 1`
+# redraws, but neither shows utilisation history or sorts processes by VRAM,
+# which is exactly what someone demonstrating a model on this card wants to
+# point at.
+#
+# From apt rather than pip, so it needs no python environment and no network
+# beyond the archive the image already trusts. Guarded on the binary so a
+# restart does not re-run apt, and non-fatal throughout: a workspace with a
+# working GPU and no monitor is still a working workspace.
+if ! command -v nvtop >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nvtop || true
+  if command -v nvtop >/dev/null 2>&1; then
+    echo "### CODER GPU: nvtop installed"
+  else
+    echo "### CODER GPU: nvtop install failed -- nvidia-smi dmon is the fallback"
+  fi
+fi
+
 # The installer creates, enables and starts ollama.service itself -- the model
 # server, running as its own ollama user on 127.0.0.1:11434. Nothing here
 # writes that unit. Re-running the installer is a no-op, but the guard skips
@@ -238,6 +258,13 @@ chmod 0755 "${DEMO_SCRIPT}"
 # ollama pull is an API call to ollama.service, so this unit has to order
 # itself after it: without After=/Wants= a first-boot pull races the server's
 # own startup and fails with a connection error that reads as a network fault.
+# The demo unit runs as the coder user (see below), so the two paths it writes
+# have to exist and be owned before it starts -- /var/log and /var/lib are
+# root-owned, and the script's own mkdir would fail there as coder.
+mkdir -p /var/lib/coder-gpu-demo
+touch /var/log/coder-gpu-demo.log
+chown "${CODER_USER}:${CODER_USER}" /var/lib/coder-gpu-demo /var/log/coder-gpu-demo.log || true
+
 cat >"${DEMO_UNIT}" <<'DEMOUNIT'
 [Unit]
 Description=Coder GPU demo (first-boot Ollama model pull)
@@ -249,6 +276,26 @@ Wants=ollama.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+
+# As the coder user, not root: this is the account the workspace's owner uses,
+# so anything ollama leaves in a home directory -- history, config -- belongs to
+# them and is readable without sudo. It needs no privilege of its own, since the
+# pull is an API call to ollama.service and the two paths it writes are chowned
+# above.
+User=coder
+Group=coder
+
+# HOME is not optional here, and it must match that user. systemd does not set
+# HOME for a service unless the unit says so, and the ollama CLI resolves its
+# model directory through os.UserHomeDir() at startup and *panics* when that
+# fails -- before doing anything, with a Go stack trace naming envconfig rather
+# than the missing variable. coder-agent.service sets HOME for the same reason.
+Environment=HOME=/home/coder
+
+# The server listens here and the CLI defaults to it; naming it means a changed
+# server address breaks with an obvious error rather than a connection refused.
+Environment=OLLAMA_HOST=127.0.0.1:11434
+
 ExecStart=/bin/bash /usr/local/share/coder-gpu-demo.sh
 
 [Install]

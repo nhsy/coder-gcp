@@ -321,13 +321,25 @@ The pull is guarded by a marker file written only on success, so a stop/start do
 gigabytes back through the NAT shared with the GKE nodes, while an interrupted download still
 retries.
 
-**Quota is the first failure and is not a code fault.** The metric is `GPUS_PER_GPU_FAMILY`
-(`compute.googleapis.com/gpus_per_gpu_family`) with `gpu_family:NVIDIA_RTX_PRO_6000` as a
-*dimension*, not a metric name of its own — searching the console for the family finds nothing.
-It starts at **zero**, and `GPUS_ALL_REGIONS` applies globally on top. `task gpu-quota` reports it
-and whether the project is eligible to ask; `task gpu-quota-request` files the increase, behind a
-prompt because a quota preference cannot be deleted once created. A build rejected
-naming the family is a quota grant.
+**The instance is Spot, and that is a quota decision rather than a cost one.** Standard G4 capacity
+draws on `GPUS_PER_GPU_FAMILY` (`compute.googleapis.com/gpus_per_gpu_family`, with
+`gpu_family:NVIDIA_RTX_PRO_6000` as a *dimension* rather than a metric name of its own, which is why
+searching the console for the family finds nothing). That quota starts at **zero** and an increase is
+reviewed rather than granted, so the template could be pushed and never built. Spot draws on
+`PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS` instead, which carries a non-zero default limit — the same
+card, a different quota, and one the project already has.
+
+`scheduling` therefore sets `provisioning_model = "SPOT"` with `preemptible = true`, and
+**`automatic_restart` must be `false`**: Compute Engine rejects a Spot instance that asks to be
+restarted automatically, so the value that is correct for a standard instance is an apply-time error
+here. `instance_termination_action = "STOP"` is what makes a reclaim survivable — the instance stops
+rather than being deleted, so the boot disk persists and the workspace restarts, which is the shape
+`desired_status` already models. The trade is that a workspace can vanish mid-session, which is why
+the README frames these as ephemeral demo machines.
+
+`task gpu-quota` and `task gpu-quota-request` remain, for the standard quota — needed only if a
+deployment ever wants guaranteed rather than preemptible capacity. `gpu-quota-request` keeps its
+prompt because a quota preference cannot be deleted once created.
 
 #### The pod path
 

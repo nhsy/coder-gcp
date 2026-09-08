@@ -240,12 +240,30 @@ resource "google_compute_instance" "workspace" {
     scopes = ["cloud-platform"]
   }
 
-  # GPU instances cannot live migrate, so the provider's default MIGRATE is
-  # rejected at create. automatic_restart brings the instance back after the
-  # host maintenance event that TERMINATE turns every migration into.
+  # Spot, and that is what makes this template usable at all rather than a cost
+  # preference. Standard G4 capacity draws on GPUS_PER_GPU_FAMILY, which starts
+  # at zero and needs an increase request that is reviewed rather than granted;
+  # Spot draws on PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS, which a project gets a
+  # non-zero default limit on. The same card, a different quota, and the second
+  # one is already there.
+  #
+  # What it costs is certainty: Compute Engine can reclaim the instance at any
+  # time, with 30 seconds of notice and none at all in practice for a workspace.
+  # instance_termination_action = "STOP" is what makes that survivable here --
+  # the instance is stopped rather than deleted, so the boot disk and everything
+  # on it persists and the workspace restarts, which is the same shape as the
+  # stop this template already models with desired_status.
+  #
+  # automatic_restart MUST be false: Compute Engine rejects a Spot instance that
+  # asks to be restarted automatically, so the value that was right for a
+  # standard instance is an apply-time error here. on_host_maintenance stays
+  # TERMINATE because a GPU instance cannot live migrate either way.
   scheduling {
-    on_host_maintenance = "TERMINATE"
-    automatic_restart   = true
+    provisioning_model          = "SPOT"
+    preemptible                 = true
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "STOP"
   }
 
   # There is no guest_accelerator block, and its absence is deliberate: on the
@@ -318,6 +336,14 @@ resource "coder_metadata" "workspace" {
   item {
     key   = "zone"
     value = var.zone
+  }
+
+  # Surfaced in the dashboard because it changes what the workspace is, not just
+  # what it costs: Compute Engine can reclaim a Spot instance at any time, and a
+  # user who does not know that reads the stop as a fault.
+  item {
+    key   = "provisioning"
+    value = "Spot -- can be reclaimed at any time; the disk survives and the workspace restarts"
   }
 
   item {
