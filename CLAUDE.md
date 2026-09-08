@@ -61,11 +61,11 @@ as absent and names the task it blocks. Four entries repay a second look:
 `task all` leaves a deployment with **no users**, and `coder templates push` needs a session, so the stack is not usable until:
 
 ```
-task coder:admin-secrets → task coder:init → task workspace-image:mirror → task coder:template:push → task coder:template:push:gce → task coder:template:push:gce-gpu-96gb
+task coder:admin-secrets → task coder:init → task coder:session → task workspace-image:mirror → task coder:template:push → task coder:template:push:gce → task coder:template:push:gce-gpu-96gb
 ```
 
 **`task coder:bootstrap` — aliased to `task bootstrap` — is that chain in one task**, and it is re-runnable rather than
-once-only, which is the reason it can exist as a task at all. Five of the six steps were
+once-only, which is the reason it can exist as a task at all. Six of the seven steps were
 already idempotent; the mirror was not, because the registry sets `immutable_tags = true` and a
 second mirror of a live tag fails at the push. `workspace-image:mirror` therefore carries a
 `status:` guard that skips a tag already present in the registry. That loses nothing —
@@ -87,6 +87,17 @@ interactive push still confirms, but
 `coder templates push` asks `Upload "<dir>"? (yes/no)` when it is absent — and on a non-terminal
 stdin that does not hang, it dies with a bare `error: EOF` after the preceding steps have already
 run. A chain whose whole point is being re-runnable cannot end on a prompt.
+
+**`coder:session` is in the chain because `coder:init` only leaves a session behind on the run
+that creates the account.** It probes `GET /api/v2/users/first` and returns early on an
+already-claimed deployment — correct for its own job, and it means the pushes were reached with
+whatever session the CLI happened to be holding. After a destroy and rebuild that is a token for a
+database that no longer exists, so the first push died with *"You are signed out or your session
+has expired"* **after** the account steps had run, which reads as a bootstrap fault rather than an
+expired login. `scripts/coder-session.sh` probes with `coder templates list` — the call the push
+itself makes, so it fails for the same reasons — and only then mints one from the `coder-admin-password`
+secret, by environment and `--use-token-as-session`, never `--token`, which would put the
+credential in `ps`. A valid session costs one API call.
 
 **It pushes `gce` and `gce-gpu-96gb` as well as `kubernetes`**, because the VM path is provisioned by
 Terraform whether or not the template exists — the custom role, the no-roles service account and the
@@ -139,9 +150,19 @@ task setup → prereqs → (delegate) → network → cloudsql → gke → crede
 
 Reach for that when you want to stop between layers and look at something.
 
-**Teardown is two tasks of identical shape, differing only in their last command.** Both run `task gateway-teardown` and then target `monitoring`, `k8s`, `gke` and `cloudsql` in turn — so neither mirrors `infra` — and then `task destroy` sweeps untargeted while **`task destroy:lite` targets `module.network`**. The `cloudsql` step is redundant on paper, since both final commands reach the instance as a dependent of the VPC, and it is there for ordering rather than for correctness: the instance goes before the peering that carries its address, in its own step, where a stall would be legible. The peering itself is already handled inside the module — `deletion_policy = "REMOVE_PEERING"` on `google_service_networking_connection`, and `ABANDON` on `google_sql_user`, since a PostgreSQL role that owns objects cannot be dropped through the API — so this is not the Cloud Armor situation, where the wait is what makes the teardown complete at all. What does gate the step is `cloudsql_deletion_protection`. Targeting in a destroy plan reaches the target's *dependents*, never its dependencies, so `prereqs` survives `destroy:lite`. That is the entire difference, and it is worth a second task because the DNS zone survives with it: its nameservers do not change, so the rebuild is `task infra → k8s → apply` with no registrar step — the one part of the sequence that is not Terraform's to do. `task destroy` forfeits that, along with the static IP, the Artifact Registry and its mirrored image, and the Secret Manager shells.
+**Teardown is two tasks of identical shape, differing only in their last command.** Both drop the Coder CLI session, then run `task gateway-teardown`, then target `monitoring`, `k8s`, `gke` and `cloudsql` in turn — so neither mirrors `infra` — and then `task destroy` sweeps untargeted while **`task destroy:lite` targets `module.network`**. The `cloudsql` step is redundant on paper, since both final commands reach the instance as a dependent of the VPC, and it is there for ordering rather than for correctness: the instance goes before the peering that carries its address, in its own step, where a stall would be legible. The peering itself is already handled inside the module — `deletion_policy = "REMOVE_PEERING"` on `google_service_networking_connection`, and `ABANDON` on `google_sql_user`, since a PostgreSQL role that owns objects cannot be dropped through the API — so this is not the Cloud Armor situation, where the wait is what makes the teardown complete at all. What does gate the step is `cloudsql_deletion_protection`. Targeting in a destroy plan reaches the target's *dependents*, never its dependencies, so `prereqs` survives `destroy:lite`. That is the entire difference, and it is worth a second task because the DNS zone survives with it: its nameservers do not change, so the rebuild is `task infra → k8s → apply` with no registrar step — the one part of the sequence that is not Terraform's to do. `task destroy` forfeits that, along with the static IP, the Artifact Registry and its mirrored image, and the Secret Manager shells.
 
-**`gateway-teardown` is the first step of both, and it is what makes either complete in one run.** `charts/coder-prereqs` attaches the Cloud Armor policy to a backend service the **GKE Gateway controller** creates and owns — the `gkegw1-*` one — and `helm uninstall` returns as soon as the API server accepts deletion of the Gateway CR, not when the controller has finished tearing the load balancer down. Terraform's ordering is already right, but it reaches `google_compute_security_policy` while that backend service still references it and GCP answers `resourceInUseByAnotherResource`. That is a rejection rather than a stall, so the resource's 30-minute delete timeout never applies and Terraform does not retry — the teardown fails, and the second run only succeeds because the controller finished in between. The task therefore uninstalls the Gateway chart on its own and then polls with `scripts/gateway-teardown.sh` until nothing references the policy. The script is **gcloud-only** for the reason `kubectl` and `helm` are optional in `check-tools.sh`, exits at once when there is nothing holding the policy, and on timeout names the backend service and prints the `--security-policy=""` detach command rather than papering over a controller that is genuinely gone.
+**Both teardowns drop the Coder CLI session before anything else.** `coder logout` deletes the
+session server-side, so it has to run while the deployment is still up — after the teardown there is
+no server left to delete it from, and the token would sit in the OS keyring pointing at a
+deployment that no longer exists. That matters most for `destroy:lite`, which keeps the domain: the
+rebuild answers on the same URL, the CLI presents the stale token, and the first template push of
+the next `coder:bootstrap` fails. It is guarded on `command -v coder` and non-fatal, because the
+Coder CLI is optional tooling and a machine that only deploys has no session to drop and must still
+tear down. `coder:session` is the other half of the same problem, for the rebuilds that do not go
+through a teardown at all.
+
+**`gateway-teardown` is the first Terraform-side step of both, and it is what makes either complete in one run.** `charts/coder-prereqs` attaches the Cloud Armor policy to a backend service the **GKE Gateway controller** creates and owns — the `gkegw1-*` one — and `helm uninstall` returns as soon as the API server accepts deletion of the Gateway CR, not when the controller has finished tearing the load balancer down. Terraform's ordering is already right, but it reaches `google_compute_security_policy` while that backend service still references it and GCP answers `resourceInUseByAnotherResource`. That is a rejection rather than a stall, so the resource's 30-minute delete timeout never applies and Terraform does not retry — the teardown fails, and the second run only succeeds because the controller finished in between. The task therefore uninstalls the Gateway chart on its own and then polls with `scripts/gateway-teardown.sh` until nothing references the policy. The script is **gcloud-only** for the reason `kubectl` and `helm` are optional in `check-tools.sh`, exits at once when there is nothing holding the policy, and on timeout names the backend service and prints the `--security-policy=""` detach command rather than papering over a controller that is genuinely gone.
 
 What `destroy:lite` does *not* keep is anything in the cluster: the Coder database, its users and every workspace go with `module.k8s`, as does the certificate, so a rebuild still waits on Certificate Manager. `prereqs` holds the owner *identity* secrets, so `task coder:bootstrap` re-seeds the account afterwards — and since `coder-admin-secrets.sh` refuses to add a second password version, the existing password is reused rather than rotated.
 

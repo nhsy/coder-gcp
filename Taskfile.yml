@@ -386,6 +386,17 @@ tasks:
     desc: Destroy everything, innermost layer first
     prompt: This destroys everything, including the DNS zone. Its nameservers change, so the zone must be delegated at the registrar again before a rebuild can issue a certificate. Continue?
     cmds:
+      # First, while the deployment is still up: `coder logout` deletes the
+      # session server-side, and after the teardown there is no server left to
+      # delete it from. The token would otherwise sit in the OS keyring
+      # pointing at a deployment that no longer exists -- and on a rebuild,
+      # which keeps the same URL, the CLI presents it and the first template
+      # push dies with "your session has expired" after coder:init has already
+      # run. Guarded and non-fatal because the Coder CLI is optional tooling:
+      # a machine that only deploys has no session to drop and must still tear
+      # down.
+      - cmd: command -v coder >/dev/null 2>&1 && coder logout -y >/dev/null 2>&1 || true
+        silent: true
       - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
@@ -409,6 +420,17 @@ tasks:
     desc: Destroy everything except prereqs, so the delegated zone survives
     prompt: This destroys the cluster, its workloads and the VPC. The Coder database, its users and every workspace go with it. prereqs survives, so the zone stays delegated. Continue?
     cmds:
+      # First, while the deployment is still up: `coder logout` deletes the
+      # session server-side, and after the teardown there is no server left to
+      # delete it from. The token would otherwise sit in the OS keyring
+      # pointing at a deployment that no longer exists -- and on a rebuild,
+      # which keeps the same URL, the CLI presents it and the first template
+      # push dies with "your session has expired" after coder:init has already
+      # run. Guarded and non-fatal because the Coder CLI is optional tooling:
+      # a machine that only deploys has no session to drop and must still tear
+      # down.
+      - cmd: command -v coder >/dev/null 2>&1 && coder logout -y >/dev/null 2>&1 || true
+        silent: true
       - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
@@ -652,6 +674,19 @@ tasks:
     desc: Authenticate the Coder CLI against the control plane
     cmd: coder login "https://{{.DOMAIN}}"
 
+  # The non-interactive counterpart of coder:login, and a step of
+  # coder:bootstrap rather than a thing to remember. coder:init only leaves a
+  # session behind when it creates the owner account; on an already-claimed
+  # deployment it returns early, so the chain used to reach the pushes with
+  # whatever the CLI was still holding. After a destroy and rebuild that is a
+  # token for a database that no longer exists.
+  #
+  # Standalone use is what earns it a task rather than a cmd: a session expires
+  # on its own timetable, and this is the way back without a browser.
+  coder:session:
+    desc: Ensure the CLI holds a valid session, minting one from Secret Manager if not
+    cmd: ./scripts/coder-session.sh {{.PROJECT}} "https://{{.DOMAIN}}" "{{.ADMIN_EMAIL}}"
+
   # Reads terraform output for the same reason coder:template:push:gce does --
   # the registry name carries the deployment's random suffix, and a template
   # push necessarily happens after the stack is up.
@@ -783,6 +818,10 @@ tasks:
     cmds:
       - task: coder:admin-secrets
       - task: coder:init
+      # After init, because it needs the account to exist, and before the
+      # pushes, because they are the first steps that need a session. coder:init
+      # leaves one only on the run that creates the account.
+      - task: coder:session
       - task: workspace-image:mirror
       # --yes, because this chain has to run unattended and the push asks
       # `Upload "<dir>"? (yes/no)` otherwise -- which does not hang on a

@@ -40,7 +40,7 @@ task setup                 # once per clone: dependency checks and the bootstrap
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
 task all                   # everything else, then two health waits
 task status                # confirm DNS, certificate, Gateway, database, pods and endpoint
-task bootstrap             # owner account, workspace image, workspace template
+task bootstrap             # owner account, CLI session, workspace image, all three templates
 task ui                    # copy the owner password and open the dashboard
 ```
 
