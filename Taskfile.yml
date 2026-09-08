@@ -51,11 +51,17 @@ tasks:
   ###
   # Standard interface
   ###
-  init:
+  setup:
     desc: One-time setup -- dependency checks, bootstrap APIs, hooks, provider init
     cmds:
       - task: deps
-      - task: apis
+      # Inlined rather than its own task: it has one caller, and the bootstrap
+      # paradox it solves belongs to setup. google_project_service in
+      # modules/prereqs owns every API this deployment needs, but it cannot
+      # enable the ones it is itself built on -- so serviceusage,
+      # cloudresourcemanager and compute are turned on here with gcloud first.
+      # The script is the authority on that list; do not restate it.
+      - cmd: ./scripts/enable-apis.sh {{.PROJECT}}
       - task: pre-commit-install
       - task: tf-init
       - cmd: |
@@ -64,11 +70,6 @@ tasks:
           echo "Next: task prereqs, then task nameservers to delegate the zone."
         silent: true
 
-  setup:
-    desc: Alias for init
-    cmds:
-      - task: init
-
   deps:
     desc: Check required CLIs and cloud credentials
     cmds:
@@ -76,7 +77,7 @@ tasks:
       - ./scripts/check-auth.sh {{.PROJECT}}
 
   # Provider/module init only. Read-only tasks depend on this rather than on
-  # `init`, which would otherwise enable APIs and install hooks as a side
+  # `setup`, which would otherwise enable APIs and install hooks as a side
   # effect of running `task plan`.
   #
   # `run: once` because every phase task carries deps: [validate], and validate
@@ -285,7 +286,7 @@ tasks:
   all:
     desc: Run every phase in order
     cmds:
-      - task: init
+      - task: setup
       - task: prereqs
       - task: delegation-wait
       - task: infra
@@ -471,10 +472,6 @@ tasks:
         silent: true
       - cmd: task gateway-check
         ignore_error: true
-
-  apis:
-    desc: Enable the bootstrap Google APIs. modules/prereqs enables the rest
-    cmd: ./scripts/enable-apis.sh {{.PROJECT}}
 
   apis-list:
     desc: Show which APIs are currently enabled on the project
@@ -808,7 +805,7 @@ tasks:
   # Quality gates
   ###
   # Skipped rather than fatal when pre-commit is absent. It is a commit gate,
-  # not a deployment dependency, and `task init` is on the path of `task all`:
+  # not a deployment dependency, and `task setup` is on the path of `task all`:
   # failing here would stop a deploy over tooling the deploy never uses.
   pre-commit-install:
     desc: Install the git pre-commit hooks. Skipped if pre-commit is not installed

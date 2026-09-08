@@ -19,7 +19,7 @@
 #   stops `task all` in the middle rather than at the preflight.
 #
 # git and pre-commit are contributor tooling rather than deployment tooling:
-# they gate commits, not applies. `task init` skips hook installation when
+# they gate commits, not applies. `task setup` skips hook installation when
 # pre-commit is absent rather than failing, so `task all` runs on a machine
 # that only has the deployment tools.
 #

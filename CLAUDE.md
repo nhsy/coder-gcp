@@ -12,7 +12,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 
 | Command | Purpose |
 |---|---|
-| `task init` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent. |
+| `task setup` | One-time setup: dependency checks, bootstrap APIs, pre-commit hooks, `terraform init`. Idempotent, and the first step of `task all`. |
 | `task all` | The whole deployment. Stops at the registrar step on a fresh domain; run it again after delegating. |
 | `task status` | Health of a running deployment in one screen. A report, not a gate — always exits 0. |
 | `task bootstrap` | Alias of `coder:bootstrap`: owner account, workspace image, both templates. Outside `task all`. |
@@ -53,7 +53,7 @@ as absent and names the task it blocks. Four entries repay a second look:
 
 - **`dig` is required**, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply — so a missing `dig` stops `task all` midway rather than at the preflight.
 - **`kubectl` and `helm` are not.** The `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary. `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud`, which is not the same as needing `kubectl` installed.
-- **`git` and `pre-commit` gate commits, not applies**, so they are optional and `task pre-commit-install` skips with a message rather than failing. It sits on the path of `task all` via `task init`, and stopping a deploy over a commit hook would be the wrong trade.
+- **`git` and `pre-commit` gate commits, not applies**, so they are optional and `task pre-commit-install` skips with a message rather than failing. It sits on the path of `task all` via `task setup`, and stopping a deploy over a commit hook would be the wrong trade.
 - **`docker` is checked twice, and the second check is the one that matters.** `command -v docker` proves only that the client binary exists, and the client is a separate program from the daemon every mirror command talks to — so a stopped Docker Desktop passes the presence test and then fails at the first `docker buildx` call. `check-tools.sh` therefore also runs `docker info` and warns, non-fatally; `coder:bootstrap`'s precondition is where a stopped daemon actually has to stop something.
 
 ### Bootstrapping the owner account
@@ -106,7 +106,7 @@ These tasks are deliberately outside `task all`: they depend on DNS, TLS and a h
 ## Applying: the phased sequence
 
 ```
-task init → prereqs → nameservers → (delegate at registrar) → infra → k8s → apply
+task setup → prereqs → nameservers → (delegate at registrar) → infra → k8s → apply
 ```
 
 Only two seams in that sequence need a human, and they are what the phase boundaries are for: DNS delegation at the registrar after `prereqs`, and `task credentials` once the cluster exists. Nothing separates `network`, `cloudsql`, `gke` and `monitoring`, so **`task infra` is the four of them in one targeted apply followed by `task credentials`**. `module.cloudsql` is empty in the default `in-cluster` mode, so carrying it there costs a line of plan output and keeps `infra` one task for both database modes rather than a branch. It runs `task delegation-check` as its first command and stops there if the zone is not delegated — targeting is cumulative, so without that gate `infra` would create the zone and carry straight on past the one step in the sequence that is not Terraform's to do, and the omission would not surface until `task k8s` left a certificate in `PROVISIONING`.
@@ -126,7 +126,7 @@ The gate is a command rather than a `preconditions:` entry deliberately: Task su
 The individual phase tasks all remain, and running them one at a time is equivalent:
 
 ```
-task init → prereqs → nameservers → (delegate) → network → cloudsql → gke → credentials → k8s → monitoring → apply
+task setup → prereqs → nameservers → (delegate) → network → cloudsql → gke → credentials → k8s → monitoring → apply
 ```
 
 Reach for that when you want to stop between layers and look at something.
@@ -352,6 +352,7 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 - **Chart keys that look right but are silently ignored**: `serviceAccount.create: false` (use `disableCreate: true`, or the chart renders a colliding `ServiceAccount`) and `coder.podDisruptionBudget` (there is deliberately no PDB; adding one needs a separate `kubernetes_pod_disruption_budget_v1`).
 - Every Kubernetes resource uses the `_v1` suffix — unversioned names are deprecated in kubernetes provider 3.0.
 - Two data sources in `modules/prereqs` read through APIs the same module enables, so they carry explicit `depends_on` — without it the first plan against a fresh project fails with `SERVICE_DISABLED`.
+- **`task setup` is not skippable on a fresh project, and the phase tasks will not stand in for it.** They depend on `tf-init`, so Terraform is initialised either way, but only `setup` runs `scripts/enable-apis.sh` — and `google_project_service` cannot enable the three APIs it is itself built on (`serviceusage`, `cloudresourcemanager`, `compute`). Starting at `task prereqs` on a new project therefore fails with `SERVICE_DISABLED` on a configuration that is entirely correct. `task all` runs `setup` first, so only the by-hand sequence exposes this.
 
 ## Conventions
 
@@ -359,7 +360,8 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 - Pre-commit hooks (`terraform_fmt`, `terraform_validate`, `terraform_tflint`, `gitleaks`, `shellcheck`) gate every commit. Never bypass with `--no-verify`.
 - **The `shellcheck` hook is a `repo: local`, `language: system` entry calling the locally installed binary**, not `koalaman/shellcheck-precommit`. That hook is `language: docker_image`, so it cannot lint a script without a running Docker daemon — a hard Docker dependency on every commit, in a repository where Docker is otherwise needed by one task. The local form also means `task lint` and the hook call the same binary and cannot diverge. The cost is that `shellcheck` must be installed to commit, which is why `check-tools.sh` reports it as an optional tool.
 - **`tf-init` and `validate` are `run: once`, and every phase task carries `deps: ["validate"]`.** Keep both halves when adding a phase. Task's default is `run: always`, and it collapses a repeated dependency only within a single task's own resolution — a `- task:` entry in `cmds` is a fresh invocation that brings its deps with it — so without `once` a composite like `task all` re-initialises and re-validates once per phase. `once` is scoped to a single `task` invocation rather than cached between runs, so standalone `task validate` and `task plan` are unaffected.
-- **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. `setup` predates that and is still a wrapper task calling `init`; prefer the native form for anything new, and convert `setup` if it is ever touched.
+- **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. Never a wrapper task that only calls another: `setup` was one, wrapping an `init` task, and the pair is now the single task `setup` with no alias at all. Two names for one thing is worth it only when both are already in people's fingers, which `bootstrap` is and `init` was not.
+- **A task with one caller and no standalone use is a `cmd:`, not a task.** `setup` used to call a `task: apis` that nothing else called; it now runs `scripts/enable-apis.sh` directly. The test is whether an operator would ever reach for it alone — `apis-list` survives that test and stays, because it answers a question during a failure; `apis` did not, because re-running it means re-running `setup`, which is idempotent and takes seconds. Adding a task for every step turns `task --list` into an implementation diagram.
 - **`task ui` and `task coder:admin-password` are the only macOS-only tasks**, using `open` and `pbcopy`. Both sit in the README's main sequence, so anything replacing or imitating them needs `xdg-open` and `xclip`/`wl-copy` fallbacks to work on Linux. Nothing else in the repo assumes a host OS.
 - **Check provider versions, resource names and arguments against the Terraform MCP server rather than writing them from memory** — `mcp__terraform__search_providers` into `mcp__terraform__get_provider_details`, and `mcp__terraform__get_latest_provider_version` for the constraint. The Cloud SQL work earned this three times over, and none of the four were guessable from a plausible-looking configuration: `settings.edition` defaults to `ENTERPRISE_PLUS` on PostgreSQL 16 and later, which rejects every `db-custom-*` tier at create; `disk_autoresize` alongside a literal `disk_size` makes every subsequent apply plan the disk back down unless the field is in `ignore_changes`; and `deletion_policy` on both `google_service_networking_connection` and `google_sql_user` decides whether a teardown completes or wedges. The last pair is the argument for the rule on its own — a wrong default there fails the destroy, not the apply, which is the worst place to discover it.
 - **When planning, check Google Cloud behaviour against the Google knowledge MCP server** (`mcp__google-dev-knowledge__search_documents`, `mcp__google-dev-knowledge__answer_query`) rather than recalled documentation: service semantics, quotas and minimums, IAM role contents, propagation timing. Recalled figures are the ones that read as authoritative in a plan and are wrong by a version — the PSA `/24` minimum, which roles a built-in Cloud SQL user actually gets, how long a Cloud Armor policy takes to reach every edge. A plan built on a misremembered constraint fails at apply, after the review that should have caught it.

@@ -34,6 +34,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 ## Usage
 
 ```bash
+task setup                 # once per clone: dependency checks, bootstrap APIs, hooks, terraform init
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
 task nameservers           # register these at your registrar before continuing
 task all                   # everything else, then two health waits
@@ -44,6 +45,14 @@ task ui                    # copy the owner password and open the dashboard
 
 That is the whole deployment. `task` on its own lists every task, and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) explains what each phase builds and why.
+
+**`task setup` is not optional on a fresh project, and `task prereqs` will not do it for you.** The
+phase tasks depend on `tf-init`, so Terraform itself is initialised either way — but `task setup`
+also runs `task deps` and `scripts/enable-apis.sh`, and that second one is the chicken and egg:
+`modules/prereqs` enables the project's APIs through Terraform, which cannot happen until Service
+Usage, Cloud Resource Manager and Compute are already on. The script turns on exactly those three
+with `gcloud` and waits for them to propagate. It is idempotent, and `task all` runs `setup` as its own first step, so the
+two entry points agree.
 
 Three things to expect on a first run:
 
@@ -140,7 +149,7 @@ coder_edition = "premium"
 
 `task all` needs Terraform >= 1.9, `gcloud` with application-default credentials, `dig` and [Task](https://taskfile.dev) itself — and nothing else. `task deps` checks exactly that set and fails on any of them.
 
-Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the operational tasks, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy. `task init` skips hook installation when `pre-commit` is absent rather than failing, so a deploy never stops over tooling it does not use.
+Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the operational tasks, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy. `task setup` skips hook installation when `pre-commit` is absent rather than failing, so a deploy never stops over tooling it does not use.
 
 [Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 

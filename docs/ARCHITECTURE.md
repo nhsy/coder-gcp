@@ -451,7 +451,7 @@ Two data sources in `modules/prereqs` (`google_project`, `google_compute_zones`)
 
 `task prereqs` → register the nameservers at the registrar → `task all` → `task coder:bootstrap`.
 
-`task all` is `init`, `prereqs`, `delegation-wait`, `infra`, `apply`, `pod-wait`, `armor-wait`, `curl-check`. It has no `k8s` step: by the time it reaches `apply` the cluster exists, so the untargeted graph covers `module.k8s` along with the rest.
+`task all` is `setup`, `prereqs`, `delegation-wait`, `infra`, `apply`, `pod-wait`, `armor-wait`, `curl-check`. It has no `k8s` step: by the time it reaches `apply` the cluster exists, so the untargeted graph covers `module.k8s` along with the rest.
 
 Three of those are waits rather than applies, because an apply returns as soon as the API accepts the change. `delegation-wait` polls five minutes for the registrar step, the one part of the sequence Terraform cannot perform. `pod-wait` blocks until `coderd` is Ready, and `armor-wait` until the NAT hairpin returns 200 — so the sequence gates on the path a workspace agent actually uses rather than on Terraform's last API call.
 
@@ -499,7 +499,7 @@ Two further changes are benign here. `google_container_cluster.logging_config.en
 
 ### API bootstrap
 
-`google_project_service` cannot enable the APIs that `google_project_service` itself depends on. `task init` closes that gap by enabling three APIs directly with `gcloud`:
+`google_project_service` cannot enable the APIs that `google_project_service` itself depends on. `task setup` closes that gap by enabling three APIs directly with `gcloud`:
 
 | API | Why it must precede Terraform |
 |---|---|
