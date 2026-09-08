@@ -172,7 +172,7 @@ What `destroy:lite` does *not* keep is the Coder database, its users, every work
 
 Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. Expected, not a fault — and `task apply` on the untargeted graph is how you check: a clean no-op there confirms the phases produced the same state the full graph would.
 
-Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run. **The operational tasks therefore take the domain and project from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone; scripts under `scripts/` take them as arguments for the same reason.
+Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run. **The operational tasks therefore take the project, region and domain from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone — and before any apply at all, which `terraform output` cannot do since it needs state. Scripts under `scripts/` take them as arguments for the same reason. Those three are exactly the variables with no default, so terraform refuses to plan on a tfvars the Taskfile could not read: an omitted `region` used to leave `task credentials`, `nodepool:stop|resize`, `gpu-quota` and both GCE template pushes passing an empty argument to `gcloud` while terraform planned perfectly well.
 
 ## Architecture
 
@@ -187,13 +187,13 @@ Six modules, applied in dependency order, each consuming the previous one's outp
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 
-Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes`, `coder-templates/gce` and `coder-templates/gce-gpu-96gb` (the three workspace templates), and `environments/dev.tfvars` (all lab sizing).
+Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes`, `coder-templates/gce` and `coder-templates/gce-gpu-96gb` (the three workspace templates), and `environments/dev.tfvars` (the per-deployment values only — project, region, domain and the owner identity; the lab sizing is defaults in `variables.tf`).
 
 ### Node pools are one map variable
 
 `var.node_pools` drives everything. `prereqs.tf:9` derives `node_pool_names = keys(var.node_pools)`, `modules/prereqs` does `for_each` over that to create one service account and its IAM bindings per pool, and `modules/gke` looks the identity up by the same key. **Adding a pool is a variable change** — no module code.
 
-**The lab pools are the variable's `default` in `variables.tf`, not a tfvars entry**, which is why `environments/dev.tfvars` does not mention them. That follows the other 38 variables: only `project` and `dns_domain` have no sensible default, and the pools are the same two machines for everyone running this lab. The cost is that the map has no partial override — changing one pool means restating both in a tfvars, copied from the default — and that is the trade accepted for a tfvars that is otherwise five lines of genuinely per-deployment values.
+**The lab pools are the variable's `default` in `variables.tf`, not a tfvars entry**, which is why `environments/dev.tfvars` does not mention them. That follows the rest of the file: only `project`, `region` and `dns_domain` have no default, and the pools are the same two machines for everyone running this lab. The cost is that the map has no partial override — changing one pool means restating both in a tfvars, copied from the default — and that is the trade accepted for a tfvars that is otherwise a handful of genuinely per-deployment values.
 
 Per-pool identities exist because `service_account` is immutable on `google_container_node_pool`: adopting them later would force replacement of every pool. Roles are identical across pools today; the split buys audit attribution and the ability to diverge without a rebuild.
 

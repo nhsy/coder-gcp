@@ -6,7 +6,13 @@ variable "project" {
 variable "region" {
   description = "The region to deploy to"
   type        = string
-  default     = "europe-west1"
+
+  # No default, deliberately, which makes it the third required variable
+  # alongside project and dns_domain. The Taskfile reads region out of the
+  # tfvars with awk to pass to gcloud and to the workspace template pushes, and
+  # a default here would let the file omit it -- leaving those tasks with an
+  # empty region while terraform itself planned perfectly well. Required in both
+  # places or neither; this is the half terraform can enforce.
 }
 
 variable "dns_domain" {

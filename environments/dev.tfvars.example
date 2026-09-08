@@ -20,8 +20,8 @@
 # are both generated into Secret Manager and never appear in a tfvars file.
 ###
 
-# The only two variables with no default: neither has a sensible fallback, and
-# terraform will refuse to plan without them. region defaults to europe-west1.
+# The three variables with no default. terraform will refuse to plan without
+# them, and the Taskfile reads all three out of this file to pass to gcloud.
 project = "my-project-id"
 
 # The zone this deployment creates and you delegate to at your registrar. Coder
@@ -29,6 +29,14 @@ project = "my-project-id"
 # name is this deployment's -- do not point it at a domain serving anything
 # else.
 dns_domain = "coder.example.com"
+
+# Required, like the two above. The Taskfile reads region out of this file with
+# awk to pass to gcloud and to the workspace template pushes, so an omitted
+# region leaves task credentials, nodepool:stop/resize, gpu-quota and both GCE
+# template pushes with an empty argument and no explanation. variables.tf
+# therefore gives it no default, so terraform refuses to plan rather than
+# letting the file be silently incomplete.
+region = "europe-west1"
 
 # The initial Coder owner, created by task coder:init. The matching password is
 # generated into Secret Manager by task coder:admin-secrets and never lives here.
