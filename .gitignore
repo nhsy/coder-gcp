@@ -53,4 +53,15 @@
 # Terraform plan
 *.plan
 
-# NOTE: .tfvars are intentionally NOT ignored -- environments/*.tfvars are committed.
+# NOTE: .tfvars are otherwise intentionally NOT ignored -- the example and any
+# further environments under environments/ are committed. The one exception is
+# below.
+
+# Per-deployment configuration: a project id, a DNS zone and an owner identity
+# belonging to whoever is running it. Only the example is committed.
+#
+#   cp environments/dev.tfvars.example environments/dev.tfvars
+#
+# The Taskfile reads project, region, dns_domain and the owner identity from
+# this path with awk, so a fresh clone has to create it before any task works.
+environments/dev.tfvars

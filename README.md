@@ -30,12 +30,13 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
 | `coder-templates/gce-gpu-96gb` | The same VM template with one NVIDIA RTX PRO 6000 Blackwell attached, pushed with `task coder:template:push:gce-gpu-96gb`. Needs GPU quota, which is zero by default |
-| `environments/dev.tfvars` | Lab sizing and project configuration |
-| `environments/dev.tfvars.example` | The same file with the project, domain and owner email as placeholders. Copy it for a deployment of your own and pass `TFVARS=environments/<name>.tfvars` |
+| `environments/dev.tfvars.example` | Lab sizing and project configuration, with the project, domain and owner email as placeholders. **Copy it to `environments/dev.tfvars` before running anything** — that path is gitignored and is what the Taskfile reads. Use another name and pass `TFVARS=environments/<name>.tfvars` |
 
 ## Usage
 
 ```bash
+cp environments/dev.tfvars.example \
+   environments/dev.tfvars # first: your project, domain and owner email
 task setup                 # once per clone: dependency checks and the bootstrap Google APIs
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
 task all                   # everything else, then two health waits
@@ -43,6 +44,14 @@ task status                # confirm DNS, certificate, Gateway, database, pods a
 task bootstrap             # owner account, CLI session, workspace image, all three templates
 task ui                    # copy the owner password and open the dashboard
 ```
+
+**Start with the copy.** `environments/dev.tfvars` is gitignored — it names the project, DNS zone
+and owner identity of one particular deployment, so only the `.example` is committed. The Taskfile reads `project`, `region`,
+`dns_domain` and the owner identity straight out of that path with `awk`, so without it every one
+of them resolves to an empty string and the tasks fail without naming the cause. Set at minimum
+`project`, `dns_domain` and `coder_admin_email`; everything else in the file is lab sizing that
+works unchanged. Keep a deployment under another name with
+`TFVARS=environments/<name>.tfvars`.
 
 That is the whole deployment. `task` on its own lists every task, and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) explains what each phase builds and why.
