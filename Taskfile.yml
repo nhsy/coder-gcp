@@ -67,7 +67,8 @@ tasks:
       - cmd: |
           echo
           echo "Setup complete for project {{.PROJECT}} in {{.REGION}}."
-          echo "Next: task prereqs, then task nameservers to delegate the zone."
+          echo "Next: task all -- it stops at the registrar step, prints the"
+          echo "nameservers to delegate, and carries on once they resolve."
         silent: true
 
   deps:
@@ -273,7 +274,7 @@ tasks:
   # `prereqs` creates the zone, so this is the first moment the nameservers
   # exist, and the check prints the expected set on every poll -- so it hands
   # the operator the values to register and a five-minute window to register
-  # them in, with no separate `task nameservers` step needed. An already
+  # them in, which is why no task exists to print them on their own. An already
   # delegated domain passes on the first poll and costs nothing. The polling
   # form is the right one here specifically because propagation is not instant:
   # a single check seconds after the registrar accepts the change fails without
@@ -495,10 +496,6 @@ tasks:
   credentials:
     desc: Fetch cluster credentials
     cmd: ./scripts/get-credentials.sh {{.PROJECT}} {{.REGION}}
-
-  nameservers:
-    desc: Print the nameservers to delegate at the registrar
-    cmd: terraform output -json dns_zone_name_servers
 
   # No {{.CLI_ARGS}} here, deliberately. CLI_ARGS is global and carries
   # terraform flags, so `task all -- -auto-approve` would hand -auto-approve to

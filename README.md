@@ -36,7 +36,6 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 ```bash
 task setup                 # once per clone: dependency checks, bootstrap APIs, hooks, terraform init
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
-task nameservers           # register these at your registrar before continuing
 task all                   # everything else, then two health waits
 task status                # confirm DNS, certificate, Gateway, database, pods and endpoint
 task bootstrap             # owner account, workspace image, workspace template
