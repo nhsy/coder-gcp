@@ -418,7 +418,7 @@ tasks:
   # second password version, the existing password is reused rather than rotated.
   destroy:lite:
     desc: Destroy everything except prereqs, so the delegated zone survives
-    prompt: This destroys the cluster, its workloads and the VPC. The Coder database, its users and every workspace go with it. prereqs survives, so the zone stays delegated. Continue?
+    prompt: This destroys the cluster, its workloads and the VPC. The Coder database and its users go with it -- with module.k8s in in-cluster mode, with module.cloudsql in cloudsql mode -- as does every workspace. prereqs survives, so the zone stays delegated. Continue?
     cmds:
       # First, while the deployment is still up: `coder logout` deletes the
       # session server-side, and after the teardown there is no server left to
