@@ -12,13 +12,6 @@
 # primary Bitnami catalogue only publishes a rolling `latest` tag for free use,
 # which is not reproducible.
 ###
-resource "random_password" "postgres" {
-  count = var.create && var.database_mode == "in-cluster" ? 1 : 0
-
-  length  = 32
-  special = false
-}
-
 resource "helm_release" "postgres" {
   count = var.create && var.database_mode == "in-cluster" ? 1 : 0
 
@@ -37,7 +30,7 @@ resource "helm_release" "postgres" {
       image_tag        = var.postgres_image_tag
       database         = var.postgres_database
       username         = var.postgres_username
-      password         = one(random_password.postgres[*].result)
+      password         = var.db_password
       storage_class    = kubernetes_storage_class_v1.workspace[0].metadata[0].name
       storage_size     = var.postgres_storage_size
       cpu_request      = var.postgres_resources.cpu_request
@@ -54,18 +47,16 @@ locals {
   # connection out to the instance.
   postgres_host = var.database_mode == "in-cluster" ? "postgres-postgresql.${var.namespace}.svc.cluster.local" : "127.0.0.1"
 
-  # The three parts of the URL that differ by mode. one() rather than [0] on
-  # the password: random_password.postgres has no instance in cloudsql mode,
-  # and an index into an empty list errors even on the branch of a conditional
-  # that is not taken.
+  # The two parts of the URL that differ by mode. The password is not one of
+  # them: both modes use the single credential generated in the root, so it
+  # arrives as a variable and needs no branch.
   db_username = var.database_mode == "in-cluster" ? var.postgres_username : var.cloudsql_username
   db_name     = var.database_mode == "in-cluster" ? var.postgres_database : var.cloudsql_database_name
-  db_password = var.database_mode == "in-cluster" ? one(random_password.postgres[*].result) : var.cloudsql_password
 
   postgres_url = var.create ? format(
     "postgres://%s:%s@%s:5432/%s?sslmode=disable",
     local.db_username,
-    local.db_password,
+    var.db_password,
     local.postgres_host,
     local.db_name,
   ) : ""

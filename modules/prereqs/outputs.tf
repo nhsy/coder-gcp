@@ -42,6 +42,14 @@ output "secret_ids" {
   value = { for k, v in google_secret_manager_secret.default : k => v.secret_id }
 }
 
+# The same secrets by full resource name, projects/<project>/secrets/<id>, which
+# is the form google_secret_manager_secret_version.secret takes. secret_ids above
+# carries the short name a gcloud invocation wants; neither substitutes for the
+# other.
+output "secret_names" {
+  value = { for k, v in google_secret_manager_secret.default : k => v.id }
+}
+
 output "lb_ip_address" {
   value = google_compute_global_address.default.address
 }

@@ -19,11 +19,6 @@ output "username" {
   value = try(google_sql_user.coder[0].name, null)
 }
 
-output "password" {
-  value     = try(random_password.db[0].result, null)
-  sensitive = true
-}
-
 output "psa_range_name" {
   value = try(google_compute_global_address.psa[0].name, null)
 }

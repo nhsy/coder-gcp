@@ -142,6 +142,15 @@ variable "database_mode" {
   }
 }
 
+# Generated in the root and used by whichever database this build stands up:
+# the Bitnami release below in in-cluster mode, google_sql_user in cloudsql
+# mode. Deliberately not a cloudsql_* value -- one credential serves both modes,
+# so no default and no branch.
+variable "db_password" {
+  type      = string
+  sensitive = true
+}
+
 ###
 # Cloud SQL. Every value is empty in in-cluster mode, where module.cloudsql has
 # no instances and its outputs are null; postgres.tf only reads them on the
@@ -160,12 +169,6 @@ variable "cloudsql_database_name" {
 variable "cloudsql_username" {
   type    = string
   default = ""
-}
-
-variable "cloudsql_password" {
-  type      = string
-  default   = ""
-  sensitive = true
 }
 
 variable "cloudsql_proxy_resources" {

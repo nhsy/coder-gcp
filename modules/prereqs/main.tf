@@ -188,7 +188,10 @@ resource "google_service_account_iam_member" "coderd_act_as_workspace_vm" {
 }
 
 ###
-# Secret shells. Versions are populated out of band or by modules/k8s.
+# Secret shells. Most versions are populated out of band -- by
+# scripts/coder-admin-secrets.sh, or by hand for the licence and OIDC entries.
+# Two exceptions are Terraform's: the owner email and username below, and
+# coder-db-password, written from the shared credential in the root database.tf.
 ###
 resource "google_secret_manager_secret" "default" {
   for_each = toset(var.secret_ids)

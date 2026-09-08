@@ -28,6 +28,10 @@ module "cloudsql" {
   pitr_enabled        = var.cloudsql_pitr_enabled
   deletion_protection = var.cloudsql_deletion_protection
 
+  # Shared with the in-cluster mode, so the module takes it rather than
+  # generating its own. See database.tf.
+  password = random_password.db.result
+
   psa_address       = var.cloudsql_psa_cidr
   psa_prefix_length = var.cloudsql_psa_prefix_length
 

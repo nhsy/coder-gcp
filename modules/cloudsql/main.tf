@@ -159,19 +159,6 @@ resource "google_sql_database" "coder" {
   instance = google_sql_database_instance.default[0].name
 }
 
-###
-# Alphanumeric only. The password is interpolated into a postgres:// URL in
-# modules/k8s, and anything from the special set would have to be
-# percent-encoded there -- a step nothing would fail loudly for getting wrong.
-# Same shape as random_password.postgres on the in-cluster path.
-###
-resource "random_password" "db" {
-  count = var.create ? 1 : 0
-
-  length  = 32
-  special = false
-}
-
 # A built-in PostgreSQL user rather than an IAM one. Built-in users are granted
 # cloudsqlsuperuser, which carries the CREATE and ALTER rights Coder's schema
 # migrations need, so no grants have to be applied out of band.
@@ -190,7 +177,7 @@ resource "google_sql_user" "coder" {
   name     = var.username
   project  = var.project
   instance = google_sql_database_instance.default[0].name
-  password = random_password.db[0].result
+  password = var.password
 
   deletion_policy = "ABANDON"
 }

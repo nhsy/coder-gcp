@@ -143,3 +143,9 @@ variable "username" {
   type        = string
   default     = "coder"
 }
+
+variable "password" {
+  description = "Password for the built-in user. Supplied by the root so that both database modes share one generated credential rather than one each"
+  type        = string
+  sensitive   = true
+}
