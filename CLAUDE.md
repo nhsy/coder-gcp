@@ -291,7 +291,7 @@ and none of them is stylistic:
 | `boot_disk` type is `hyperdisk-balanced` | G4 rejects **every** Persistent Disk type outright, so this is a hard requirement rather than a performance choice. Minimum 40 GiB; the template defaults to 200 for a CUDA image plus models |
 | `scheduling { on_host_maintenance = "TERMINATE" }` | GPU instances cannot live migrate, and the provider default of `MIGRATE` is rejected |
 | No `guest_accelerator` block | The GPU is implicit in the machine type. `--accelerator` is for vWS licensing only, and adding the block is the wrong fix for a missing GPU |
-| `install-nvidia-driver = "TRUE"` in the instance metadata | The Deep Learning VM image does **not** ship the driver loaded — Compute Engine installs it on first boot only when this key is set, and then **reboots the VM**. Without it `nvidia-smi` may never answer on an instance that looks entirely healthy |
+| `install-nvidia-driver = "TRUE"` in the instance metadata | Belt-and-braces, not load-bearing on the current image. The `-nvidia-580` Deep Learning VM family ships the driver loaded — observed: `nvidia-modeset` logs version 580.173.02 from the kernel at boot and the banner lands ~12s in, with no reboot. The key is what triggers a first-boot install on an image that does *not* ship one, and costs nothing when the driver is already there |
 
 That reboot is the property everything else in `startup.sh` is written around. It takes 3–5 minutes,
 `google-startup-scripts.service` runs the whole script again afterwards, so **every step has to stay

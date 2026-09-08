@@ -113,47 +113,27 @@ The pod template needs its image mirrored first — `var.image` is required and 
 is why `task bootstrap` runs `workspace-image:mirror` before the push. See
 [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
 
-#### Before the first GPU workspace
+#### GPU workspaces are ephemeral
 
-`gce-gpu-96gb` is `g4-standard-48` — 48 vCPU, 180 GB of memory and one full RTX PRO 6000 Blackwell
-with 96 GB of VRAM — and it is deliberately **ephemeral**, which is the first thing to understand
-about it.
+`gce-gpu-96gb` is a `g4-standard-48` — 48 vCPU, 180 GB of memory and one NVIDIA RTX PRO 6000
+Blackwell with 96 GB of VRAM — and it is a **demo machine, not somewhere to keep work**.
 
-- **The instance is Spot, and that is what makes the template usable rather than a cost choice.**
-  Standard G4 capacity draws on `GPUS_PER_GPU_FAMILY`, which a project starts at **zero** and which
-  needs an increase request that Google reviews rather than grants. Spot draws on a different
-  quota — `PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS` — which comes with a non-zero default limit. Same
-  card, different quota, and the second one is already there. `task gpu-quota` reports both if you
-  want to look, and `task gpu-quota-request` files an increase for the standard one if you ever
-  need guaranteed capacity.
+- **It runs on Spot.** Compute Engine can reclaim it at any time, with little or no warning. Use it
+  to show a GPU working; keep nothing on it you would mind losing. Code lives in git, as with the
+  plain `gce` template.
+- **A reclaim stops the instance rather than deleting it**, so the disk survives and the workspace
+  restarts from the dashboard. You lose what was in memory, not what was on disk.
+- **It is the most expensive thing here by a wide margin**, Spot discount included, and
+  `task nodepool:stop` does not reach it. A *stopped* one still bills for its 200 GB disk. Delete
+  the workspace when the demo is done.
+- **It comes with the GPU stack ready**: NVIDIA driver, CUDA and PyTorch from the Deep Learning VM
+  image, `nvtop` for watching the card, and Gemma 4 31B pulled into Ollama on first boot. The model
+  pull is 19 GB and runs in the background, so the workspace is usable well before it finishes.
 
-- **Compute Engine can reclaim the instance at any time**, with little or no useful warning. This
-  is a demo lab: a GPU workspace here is for showing a GPU working, running a model, kicking the
-  tyres — **not for work you would be upset to have interrupted**. Treat it as scratch. Code lives
-  in git, exactly as the plain `gce` template assumes.
-
-- **A reclaim stops the instance, it does not delete it.** `instance_termination_action = "STOP"`
-  means the boot disk and everything on it survives, and the workspace restarts from the dashboard
-  — the same shape as the stop this template already models. What you lose is anything in memory
-  and any running process, not the disk.
-
-- **It shares `europe-west1-b` with everything else**, so nothing about the network, the identity
-  or the failure domain differs from a plain `gce` workspace. `g4-standard-48` is offered in both
-  `-b` and `-c` — checked against the API, since the GPU locations page lists only `-c` and is out
-  of date — but not in `-d`, so the zone is still a real constraint, just not a separate one.
-
-- **Spot pricing is a large discount on a large machine, not a small bill.** It is still far more
-  than the `e2-standard-2` VM workspaces [§13](docs/ARCHITECTURE.md#13-cost) is written around, and
-  the usual mitigations do not apply: `task nodepool:stop` does not reach a VM workspace at all,
-  and a *stopped* one still bills for its Hyperdisk, which defaults to 200 GB here. Price the shape
-  in the [pricing calculator](https://cloud.google.com/products/calculator) for your region, and
-  delete the workspace rather than leaving it stopped when you are done with the demo.
-
-The first start is also slower than a `gce` one. The Deep Learning VM image installs its NVIDIA
-driver on first boot and then **reboots**, so the startup script runs twice and the instance is
-unusable for 3–5 minutes in between; the agent unit is started before any of the GPU work, so the
-workspace goes healthy while `nvidia-smi` is still coming up, and the model pull that follows runs
-as its own unit in `journalctl -u coder-gpu-demo` rather than in front of the agent.
+Spot is also what makes the template work at all on a fresh project: standard GPU capacity needs a
+quota increase, Spot does not. `task gpu-quota` and `task gpu-quota-request` are there if you ever
+want guaranteed capacity instead. See [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for how
+the instance is built and why.
 
 ### The database
 

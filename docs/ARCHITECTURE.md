@@ -359,11 +359,11 @@ Four deltas, each an apply-time or boot-time failure if dropped:
   default of `MIGRATE` is refused.
 - **No `guest_accelerator` block.** The GPU is implicit in the machine type; `--accelerator` covers
   vWS licensing only.
-- **`install-nvidia-driver = "TRUE"` in the instance metadata.** The Deep Learning VM image does not
-  ship the driver loaded — Compute Engine installs it on first boot only when the key is present,
-  and then **reboots the VM**, 3–5 minutes during which the instance is unusable and after which
-  `startup.sh` runs a second time. Without the key `nvidia-smi` may never answer on an instance that
-  looks entirely healthy.
+- **`install-nvidia-driver = "TRUE"` in the instance metadata.** Belt-and-braces rather than
+  load-bearing here: the `-nvidia-580` Deep Learning VM family ships the driver already loaded, and
+  a real boot confirms it — the kernel logs `nvidia-modeset` 580.173.02 and the banner lands about
+  12 seconds in, with no install and no reboot. The key is what would trigger a first-boot install
+  on an image that does not ship one, and it costs nothing when the driver is already present.
 
 That reboot is what the startup script is written around. The agent unit is started **before** the
 whole GPU section, so the workspace becomes reachable while the driver is still coming up rather
