@@ -30,6 +30,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
 | `environments/dev.tfvars` | Lab sizing and project configuration |
+| `environments/dev.tfvars.example` | The same file with the project, domain and owner email as placeholders. Copy it for a deployment of your own and pass `TFVARS=environments/<name>.tfvars` |
 
 ## Usage
 
