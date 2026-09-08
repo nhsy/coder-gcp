@@ -302,14 +302,20 @@ with a GPU still initialising is debuggable where an unreachable one is not. Eve
 section then carries an explicit non-fatal guard, since the file keeps `set -euo pipefail` and an
 abort would skip the banner, the demo unit and the tutorial symlinks together.
 
-**Poll `nvidia-smi`'s exit status, never `command -v nvidia-smi`.** During the first-boot install the
-binary appears before the kernel module loads, so the presence test passes while the command still
-fails. The `cuda_installer.pyz` fetch is the fallback for a metadata key that did not take, not the
-primary path, and it may reboot again — so the wait re-runs afterwards and the guarantee is
-"installed *and* answering". The `nvidia-smi` banner it prints to the serial console is what tells a
-working GPU from a missing one: a workspace that registers with no GPU looks healthy in the
-dashboard, and `serial-port-logging-enable` and `compute.instances.getSerialPortOutput` are already
-in place to read it.
+**Poll `nvidia-smi`'s exit status, never `command -v nvidia-smi`.** The binary can appear before the
+kernel module has loaded, so the presence test passes while the command still fails. The wait is
+bounded at two minutes rather than the seven an install and reboot would have needed, because the
+image ships the driver and answers on the first poll — and everything after it, nvtop through the
+demo unit, is queued behind it, so a driverless boot is better failed quickly than waited out.
+
+**There is deliberately no installer fallback.** One existed — fetch `cuda_installer.pyz` and install
+the driver when the wait timed out — and it was removed because the pinned image family made it
+unreachable: it was never once executed. Untested recovery code reads as safety while nobody knows
+whether it works, and its first real run would be on an already broken instance. The banner is the
+answer instead: a workspace that registers with no GPU looks healthy in the dashboard, so the
+`nvidia-smi` output on the serial console is what tells a working GPU from a missing one, with
+`serial-port-logging-enable` and `compute.instances.getSerialPortOutput` already in place to read
+it.
 
 **The Ollama model pull is its own systemd unit, not a backgrounded command.** `startup.sh` runs as
 `google-startup-scripts.service`, and systemd's default `KillMode=control-group` reaps surviving

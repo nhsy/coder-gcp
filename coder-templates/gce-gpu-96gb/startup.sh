@@ -23,11 +23,15 @@ readonly INIT_SCRIPT="/usr/local/share/coder-init.sh"
 readonly UNIT="/etc/systemd/system/coder-agent.service"
 readonly METADATA="http://metadata.google.internal/computeMetadata/v1/instance/attributes"
 
-# GPU section, below the agent. Six minutes covers the 3-5 Google documents for
-# the metadata-triggered install plus the reboot it ends on.
-readonly DRIVER_WAIT_SECONDS=420
+# GPU section, below the agent. Two minutes rather than the seven an install and
+# reboot would need: the image ships the driver loaded, so nvidia-smi answers on
+# the first poll in practice, and this bound exists for the narrow race below
+# rather than for an install. If it has not answered by then the driver is not
+# coming, and everything after this wait -- nvtop, the tutorials, Ollama, the
+# demo unit -- is waiting behind it, so failing at two minutes is worth more
+# than waiting longer to say the same thing.
+readonly DRIVER_WAIT_SECONDS=120
 readonly DRIVER_POLL_SECONDS=10
-readonly CUDA_INSTALLER_URL="https://storage.googleapis.com/compute-gpu-installation-us/installer/latest/cuda_installer.pyz"
 readonly DEMO_SCRIPT="/usr/local/share/coder-gpu-demo.sh"
 readonly DEMO_UNIT="/etc/systemd/system/coder-gpu-demo.service"
 
@@ -78,8 +82,8 @@ systemctl restart coder-agent.service
 
 ###
 # GPU. Everything from here down is deliberately after the agent unit is
-# running: the driver wait below can take six minutes and the model pull far
-# longer, and anything ahead of the agent delays the workspace becoming
+# running: the driver wait below is bounded at two minutes and the model pull
+# runs to several, and anything ahead of the agent delays the workspace becoming
 # reachable by that much on an instance that bills throughout. The agent does
 # not need the GPU to register, and a reachable workspace with a GPU still
 # initialising is debuggable -- an unreachable one is not.
@@ -104,22 +108,17 @@ wait_for_gpu() {
   return 1
 }
 
+# No installer fallback. There used to be one -- fetch cuda_installer.pyz and
+# install the driver when the wait timed out -- and it was removed because it
+# could not run: the image family this template pins ships the driver, so the
+# wait above returns on its first poll and the fallback was never once executed.
+# Untested recovery code is worse than none, because it reads as safety while
+# nobody knows whether it works, and its first real run would be on an already
+# broken instance. If the image is ever changed to one without a driver, the
+# banner below says so plainly, which is the more useful answer.
 gpu_ready="false"
 if wait_for_gpu; then
   gpu_ready="true"
-else
-  # Fallback only, not the primary path: this runs when install-nvidia-driver
-  # did not take. storage.googleapis.com is reachable over Private Google
-  # Access on the workspace subnet, so no external IP is involved. The
-  # installer may itself reboot, hence the re-poll -- the guarantee wanted here
-  # is "installed *and* answering", not "installer ran".
-  echo "### CODER GPU: no driver after ${DRIVER_WAIT_SECONDS}s, falling back to cuda_installer.pyz"
-  if curl -fsS -o /tmp/cuda_installer.pyz "${CUDA_INSTALLER_URL}"; then
-    python3 /tmp/cuda_installer.pyz install_driver || true
-  fi
-  if wait_for_gpu; then
-    gpu_ready="true"
-  fi
 fi
 
 # Banner markers so this is greppable in a long boot log. The serial console is
