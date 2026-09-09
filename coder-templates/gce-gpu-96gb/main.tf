@@ -92,14 +92,31 @@ locals {
   # the instance beside it, and keeping it numeric is what lets the disk be
   # added to it below.
   #
-  # On G4 the GPU is billed through the core and RAM SKUs rather than as an
-  # accelerator line, which is the same reason there is no guest_accelerator
-  # block below. Spot is roughly 62% off here, and there is no sustained-use
-  # discount to be had either way -- accelerator machine types do not earn one.
+  # The GPU is a THIRD billing component, not part of the machine type's price.
+  # This was got wrong once: the absence of a guest_accelerator block below says
+  # the GPU is implicit in the machine type, and it is easy to carry that over
+  # into billing and assume core plus RAM is the whole instance. It is not --
+  # "RTX 6000 96GB attached to Spot Preemptible VMs running in Belgium" is its
+  # own SKU, and Google's docs name vCPU, memory and the GPU as three distinct
+  # components for billing and committed-use purposes. Omitting it understated
+  # a running workspace by $0.58/hr, about 40%.
+  #
+  # Spot is roughly 60% off, and there is no sustained-use discount to be had
+  # either way -- accelerator machine types do not earn one.
   ###
   instance_hourly_cost = {
-    # 48 vCPU x $0.020290/h + 180 GiB x $0.002436/h. On demand: ~$3.74/hr.
-    "g4-standard-48" = 1.4124
+    # 48 vCPU x $0.020290 + 180 GiB x $0.002436 + 1 GPU x $0.583300, all Spot.
+    # That sum is also exactly the published machine-type Spot rate on
+    # cloud.google.com/products/compute/pricing/accelerator-optimized, so the
+    # component SKUs and the bundle agree to the last digit -- which is the
+    # check worth repeating if this is ever revised, because it catches a
+    # missing or double-counted term immediately.
+    #
+    # On demand the same three are $0.053801, $0.006457 and $1.205215, giving
+    # ~$4.95/hr. g4-standard-48 carries one full card; g4-standard-6 takes an
+    # eighth of one, so a second shape needs its own rate rather than a scaling
+    # of this one.
+    "g4-standard-48" = 1.9957
   }
 
   # Hyperdisk Balanced capacity in Belgium, $0.088/GiB-month. Capacity only:

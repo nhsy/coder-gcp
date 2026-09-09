@@ -34,15 +34,24 @@ types do not earn one. Price a real commitment in the
 A running workspace bills for the instance **and** its disk. At the defaults — `g4-standard-48` on
 Spot, 200 GB of Hyperdisk:
 
+The instance price covers vCPU, memory **and** the GPU. The card is not thrown in with the machine
+type — it is the largest single term in it:
+
 | | Per hour | Per month, if left running |
 |---|---|---|
-| Instance, on **Spot**, as this template builds it | ~$1.41 | ~$1,031 |
+| 48 vCPU, on **Spot** | ~$0.97 | ~$711 |
+| 180 GB memory, on **Spot** | ~$0.44 | ~$320 |
+| 1 × RTX PRO 6000 96GB, on **Spot** | ~$0.58 | ~$426 |
+| **Instance** — the published `g4-standard-48` Spot rate | **~$2.00** | **~$1,457** |
 | Boot disk, `hyperdisk-balanced` at $0.088/GB-month | ~$0.02 | ~$17.60 |
-| **Running total** | **~$1.44** | **~$1,049** |
+| **Running total** | **~$2.02** | **~$1,474** |
 | *Stopped* — the disk alone, the instance stops | ~$0.02 | **~$17.60** |
 
-For comparison, the same instance on demand rather than Spot would be ~$3.74/hr, so Spot is roughly
-62% off. A larger `disk_size` raises both the running and the stopped figure; the workspace page
+Those three components sum to $1.9957/hr, which is exactly the published `g4-standard-48` Spot rate
+on the [accelerator-optimized pricing page](https://cloud.google.com/products/compute/pricing/accelerator-optimized)
+— the breakdown and the headline figure agree to the last digit. On demand rather than Spot the same
+shape is ~$4.95/hr, so Spot is roughly 60% off, and that discount is the whole reason this template
+runs on it. A larger `disk_size` raises both the running and the stopped figure; the workspace page
 shows the arithmetic done for whatever you picked.
 
 > **A stopped workspace is not a free workspace.** Stopping stops the instance, not the disk, so a
@@ -51,7 +60,7 @@ shows the arithmetic done for whatever you picked.
 > done.** Stopping is for a lunch break; deleting is how you stop paying.
 
 The `est. cost running` and `est. cost stopped` items on the workspace page carry the same figures,
-each in both units so the two states can be compared directly — `~$1.44/hr · ~$1,049/mo` running
+each in both units so the two states can be compared directly — `~$2.02/hr · ~$1,474/mo` running
 against `~$0.02/hr · ~$18/mo` stopped — the workspace page rounds the monthly figure to whole
 dollars, so the disk reads as ~$18 there against the ~$17.60 in the table above.
 

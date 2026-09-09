@@ -320,9 +320,22 @@ ordinary `gcloud auth print-access-token` and is the authoritative source to re-
 of stating both a running and a *stopped* figure is that stopping a workspace stops the instance and
 not the disk, which is the part people are surprised by.
 
-On G4 the GPU is billed through the core and RAM SKUs rather than as a separate accelerator line —
-the same fact as the missing `guest_accelerator` block, seen from the billing side — so the hourly
-figure is `48 x core + 180 x RAM` and there is no third term to look for.
+**On G4 the GPU is a third billing component, and assuming otherwise is a trap this repo fell into.**
+The missing `guest_accelerator` block says the GPU is implicit in the *machine type*, and it is easy
+to carry that into billing and conclude core plus RAM is the whole instance. It is not: `RTX 6000
+96GB attached to Spot Preemptible VMs` is its own SKU, and Google's documentation names vCPU, memory
+and the GPU as three distinct components for billing and committed-use purposes. The hourly figure
+is `48 x core + 180 x RAM + 1 x GPU`; omitting the third term understated a running workspace by
+$0.58/hr, about 40%. `g4-standard-48` carries one full card, so a fractional shape such as
+`g4-standard-6` — an eighth of a card — needs its own rate rather than a scaled one.
+
+**The component sum equals the published machine-type rate exactly, and that is the check to
+repeat.** $0.97392 + $0.43848 + $0.58330 is $1.9957, which is also what the
+[accelerator-optimized pricing page](https://cloud.google.com/products/compute/pricing/accelerator-optimized)
+gives for `g4-standard-48` on Spot. Two independent derivations agreeing to the last digit is what
+tells you no term is missing or double-counted — reconcile them whenever this is revised, because a
+dropped GPU line is invisible in the total until you have something to compare it against. It was
+invisible here until someone read the figure and said it looked wrong.
 
 #### The GPU path
 
