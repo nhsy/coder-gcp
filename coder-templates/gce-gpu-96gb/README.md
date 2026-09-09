@@ -36,9 +36,9 @@ Spot, 200 GB of Hyperdisk:
 
 | | Per hour | Per month, if left running |
 |---|---|---|
-| Instance, on **Spot**, as this template builds it | ~$1.41 | ~$1,030 |
+| Instance, on **Spot**, as this template builds it | ~$1.41 | ~$1,031 |
 | Boot disk, `hyperdisk-balanced` at $0.088/GB-month | ~$0.02 | ~$17.60 |
-| **Running total** | **~$1.44** | **~$1,050** |
+| **Running total** | **~$1.44** | **~$1,049** |
 | *Stopped* — the disk alone, the instance stops | ~$0.02 | **~$17.60** |
 
 For comparison, the same instance on demand rather than Spot would be ~$3.74/hr, so Spot is roughly
@@ -52,7 +52,8 @@ shows the arithmetic done for whatever you picked.
 
 The `est. cost running` and `est. cost stopped` items on the workspace page carry the same figures,
 each in both units so the two states can be compared directly — `~$1.44/hr · ~$1,049/mo` running
-against `~$0.02/hr · ~$18/mo` stopped.
+against `~$0.02/hr · ~$18/mo` stopped — the workspace page rounds the monthly figure to whole
+dollars, so the disk reads as ~$18 there against the ~$17.60 in the table above.
 
 ## Spot, and what it means for you
 
