@@ -302,7 +302,15 @@ its own. Keeping the map numeric is what makes the addition possible, and keying
 is what makes a second machine shape one more entry rather than a figure that quietly stops matching
 the instance beside it.
 
-**Metadata values are kept short deliberately** — they render in a narrow column, so the region and
+**Both cost items carry both units — `~$0.08/hr · ~$59/mo` — and that is not decoration.** They were
+briefly per-hour for running and per-month for stopped, which invites exactly the wrong comparison:
+`~$5.00/mo` reads as larger than `~$0.08/hr` at a glance when it is about a twelfth of it. The
+hourly figure is what an ephemeral workspace is billed by and the monthly is what makes the two
+states comparable, so neither alone does both jobs. The hourly precision is adaptive for the same
+class of reason — a stopped workspace costs well under a cent an hour, and `%.2f` renders that as
+`$0.00`, which is not merely imprecise but says the opposite of what the item exists to say.
+
+**Metadata values are otherwise kept short deliberately** — they render in a narrow column, so the region and
 list-price caveats live in the template README rather than in the item. `provisioning` was
 *"Spot -- can be reclaimed at any time; the disk survives and the workspace restarts"* and is now
 just *"Spot -- reclaimable at any time"*, with the consequence spelled out in the README. The figures are `europe-west1` list prices from the **Cloud Billing Catalog API** —

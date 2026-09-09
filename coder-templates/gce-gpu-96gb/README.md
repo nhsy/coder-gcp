@@ -50,7 +50,9 @@ shows the arithmetic done for whatever you picked.
 > `task nodepool:stop` does not reach a VM workspace at all. **Delete the workspace when the demo is
 > done.** Stopping is for a lunch break; deleting is how you stop paying.
 
-The `est. cost running` and `est. cost stopped` items on the workspace page carry the same figures.
+The `est. cost running` and `est. cost stopped` items on the workspace page carry the same figures,
+each in both units so the two states can be compared directly — `~$1.44/hr · ~$1,049/mo` running
+against `~$0.02/hr · ~$18/mo` stopped.
 
 ## Spot, and what it means for you
 

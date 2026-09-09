@@ -42,10 +42,10 @@ costs ~$5/month (`pd-balanced` at $0.10/GB-month) and is the *stopped* cost on i
 | `e2-standard-2` | ~$0.074/hr | ~$0.007/hr | **~$0.081/hr**, ~$59/month |
 | `e2-standard-4` | ~$0.147/hr | ~$0.007/hr | **~$0.154/hr**, ~$113/month |
 
-(The workspace page rounds these to the nearest cent, so `e2-standard-4` shows ~$0.15/hr there.)
-
-A larger `disk_size` raises both the running and the stopped figure; the workspace page shows the
-arithmetic done for whatever you picked.
+A larger `disk_size` raises both the running and the stopped figure. The workspace page does the
+arithmetic for whatever you picked and shows both states in both units, so they can be compared
+directly — at the defaults, `est. cost running` reads `~$0.08/hr · ~$59/mo` against
+`est. cost stopped` at `~$0.007/hr · ~$5/mo`.
 
 > **Stopping the workspace stops the instance, not the disk.** A stopped workspace still bills for
 > its boot disk, and the cluster-wide `task nodepool:stop` does not reach a VM workspace at all.

@@ -101,6 +101,27 @@ locals {
   # workspace actually costs, and the disk is the term that does not stop when
   # the instance does. Stopped is the disk on its own.
   running_hourly_cost = local.instance_hourly_cost[data.coder_parameter.machine_type.value] + local.disk_hourly_cost
+
+  # Both items carry both units. A per-hour running cost beside a per-month
+  # stopped one invites exactly the wrong comparison -- "~$5.00/mo" reads as
+  # larger than "~$0.08/hr" at a glance, when it is about a twelfth of it. The
+  # hourly figure is what an ephemeral workspace is billed by; the monthly is
+  # what makes the two states comparable. Neither alone does both jobs.
+  #
+  # 730 hours is the month Google bills against. The hourly precision is
+  # adaptive because a stopped workspace costs well under a cent an hour, and
+  # "%.2f" would render that as "$0.00" -- a figure that is not merely imprecise
+  # but says the opposite of the thing this item exists to say.
+  running_monthly_cost = local.running_hourly_cost * 730
+
+  cost_running = format("~$%s/hr · ~$%s/mo",
+    format(local.running_hourly_cost < 0.01 ? "%.3f" : "%.2f", local.running_hourly_cost),
+  replace(format("%.0f", local.running_monthly_cost), "/^(\\d)(\\d{3})$/", "$1,$2"))
+
+  cost_stopped = format("~$%s/hr · ~$%s/mo",
+    format(local.disk_hourly_cost < 0.01 ? "%.3f" : "%.2f", local.disk_hourly_cost),
+  replace(format("%.0f", local.disk_monthly_cost), "/^(\\d)(\\d{3})$/", "$1,$2"))
+
 }
 
 data "coder_parameter" "machine_type" {
@@ -291,12 +312,12 @@ resource "coder_metadata" "workspace" {
   # instance and not the disk.
   item {
     key   = "est. cost running"
-    value = format("~$%.2f/hr incl. disk", local.running_hourly_cost)
+    value = local.cost_running
   }
 
   item {
     key   = "est. cost stopped"
-    value = format("~$%.2f/mo (disk only)", local.disk_monthly_cost)
+    value = local.cost_stopped
   }
 
   item {
