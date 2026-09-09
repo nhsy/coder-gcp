@@ -302,12 +302,12 @@ its own. Keeping the map numeric is what makes the addition possible, and keying
 is what makes a second machine shape one more entry rather than a figure that quietly stops matching
 the instance beside it.
 
-**Both cost items carry both units — `~$0.08/hr · ~$59/mo` — and that is not decoration.** They were
-briefly per-hour for running and per-month for stopped, which invites exactly the wrong comparison:
-`~$5.00/mo` reads as larger than `~$0.08/hr` at a glance when it is about a twelfth of it. The
+**Both cost items carry both units, per hour and per month, and that is not decoration.** They were
+briefly per-hour for running and per-month for stopped, which invites exactly the wrong comparison —
+the stopped figure reads as the larger of the two at a glance when it is a small fraction of it. The
 hourly figure is what an ephemeral workspace is billed by and the monthly is what makes the two
 states comparable, so neither alone does both jobs. The hourly precision is adaptive for the same
-class of reason — a stopped workspace costs well under a cent an hour, and `%.2f` renders that as
+class of reason: a stopped workspace costs well under a cent an hour, and `%.2f` renders that as
 `$0.00`, which is not merely imprecise but says the opposite of what the item exists to say.
 
 **Metadata values are otherwise kept short deliberately** — they render in a narrow column, so the region and
@@ -326,16 +326,20 @@ to carry that into billing and conclude core plus RAM is the whole instance. It 
 96GB attached to Spot Preemptible VMs` is its own SKU, and Google's documentation names vCPU, memory
 and the GPU as three distinct components for billing and committed-use purposes. The hourly figure
 is `48 x core + 180 x RAM + 1 x GPU`; omitting the third term understated a running workspace by
-$0.58/hr, about 40%. `g4-standard-48` carries one full card, so a fractional shape such as
-`g4-standard-6` — an eighth of a card — needs its own rate rather than a scaled one.
+about 40%. `g4-standard-48` carries one full card, so a fractional shape such as `g4-standard-6` —
+an eighth of a card — needs its own rate rather than a scaled one.
 
 **The component sum equals the published machine-type rate exactly, and that is the check to
-repeat.** $0.97392 + $0.43848 + $0.58330 is $1.9957, which is also what the
+repeat.** Summing the three Spot component SKUs gives precisely what the
 [accelerator-optimized pricing page](https://cloud.google.com/products/compute/pricing/accelerator-optimized)
-gives for `g4-standard-48` on Spot. Two independent derivations agreeing to the last digit is what
+quotes for `g4-standard-48` on Spot. Two independent derivations agreeing to the last digit is what
 tells you no term is missing or double-counted — reconcile them whenever this is revised, because a
 dropped GPU line is invisible in the total until you have something to compare it against. It was
 invisible here until someone read the figure and said it looked wrong.
+
+**No cost figure belongs in this file, `README.md` or `docs/ARCHITECTURE.md`.** Workspace costs live
+in the template READMEs and nowhere else, because a number repeated in four places goes stale in
+three of them — which is what happened. Record the reasoning here and the arithmetic there.
 
 #### The GPU path
 

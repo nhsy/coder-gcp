@@ -335,8 +335,9 @@ The GCE template turns on capability the cluster cannot offer, and costs more at
   hairpins out through Cloud NAT and back past Cloud Armor, exactly as pod workspaces do.
 - **A stop leaves the instance in place.** `desired_status` flips to `TERMINATED` rather than the
   resource being destroyed, because destroying it would take the boot disk. Stopped, a workspace costs
-  only its disk; running, an `e2-standard-2` VM workspace is roughly $50/month. **`task nodepool:stop` does not
-  touch VM workspaces** — they are not on the node pool, so a forgotten running VM keeps billing.
+  only its disk; running, it costs that plus the instance — figures in the template's own README.
+  **`task nodepool:stop` does not touch VM workspaces** — they are not on the node pool, so a
+  forgotten running VM keeps billing.
 - **Docker is installed by `startup.sh` at first boot, not baked into an image.** The template stays
   on the stock Ubuntu image family, so the engine arrives as five packages from Docker's own apt
   repository rather than as Ubuntu's `docker.io`, which ships neither `buildx` nor `compose` as
@@ -604,31 +605,41 @@ Retained from the reference architecture without change: regional Standard clust
 
 ## 13. Cost
 
-Approximately **$400/month** at idle:
+**No figures here, deliberately.** Prices move, and a number repeated across the repository goes
+stale everywhere except the one place someone remembers to update — which is what happened to the
+workspace figure this section used to carry. Cost lives in exactly two places: the two VM template
+READMEs, [`gce`](../coder-templates/gce/README.md#cost) and
+[`gce-gpu-96gb`](../coder-templates/gce-gpu-96gb/README.md#cost), which are also where the
+`coder_metadata` shown on a workspace page comes from. For everything else — the cluster itself —
+price your own region and configuration in the
+[pricing calculator](https://cloud.google.com/products/calculator).
 
-| Item | Estimate |
-|---|---|
-| Control pool, 3 x `e2-standard-4` | ~$300 |
-| Regional GKE control plane fee | ~$75 |
-| NAT addresses, load balancer | ~$25 |
-| Workspace pool | $0 at zero; ~$100/node/month when running |
-| Cloud SQL, `cloudsql` mode only | ~$17/month at `db-g1-small`, `ZONAL`, 20 GB — the tier `coder_edition = "community"` selects. Premium selects `db-custom-1-3840` at ~$50, which is also the floor for `REGIONAL` |
+What is worth recording is the *shape* of the bill, since that is what the design decides and it
+does not change when the prices do:
 
-**VM workspaces sit outside that table entirely, and `gce-gpu-96gb` sits well outside it.** A running
-`e2-standard-2` `gce` workspace is roughly $50/month; a `g4-standard-48` carries a full RTX PRO 6000
-Blackwell and is priced accordingly — substantially more per hour than any line above, with no
-sustained-use discount, since accelerator-attached machine types do not earn one. **The per-hour
-figures for both VM templates live in the template READMEs** —
-[`gce`](../coder-templates/gce/README.md#cost) and
-[`gce-gpu-96gb`](../coder-templates/gce-gpu-96gb/README.md#cost) — dated, `europe-west1` list, and
-the same values the workspace page shows as `coder_metadata`. One home for a volatile number, and it
-is the one the person creating the workspace is already looking at. Price your own region in the
-[pricing calculator](https://cloud.google.com/products/calculator) rather than against any of it.
+| Item | Runs | Notes |
+|---|---|---|
+| Control pool | always, while the cluster exists | Three `e2-standard-4` on a regional cluster — the largest standing line. Collapsing it to one zone via `node_locations` cuts it by two thirds, at the HA posture in [§5](#5-compute) |
+| Regional GKE control plane fee | always | Flat, and continues through `task nodepool:stop` — the cluster still exists |
+| NAT addresses, load balancer | always | Static, small, and reserved whether or not anything is served |
+| Workspace pool | nothing at zero | The autoscaler drains it once no workspace runs. The `min_count = 1` warm node is a deliberate purchase: one node's standing cost to remove a ~2 minute wait from the first start of the day |
+| Cloud SQL | `cloudsql` mode only | `db-g1-small` under `coder_edition = "community"`; premium selects `db-custom-1-3840`, several times more and also the floor for `REGIONAL` |
+| VM workspaces | while running, plus disk while stopped | **Outside the cluster entirely.** `task nodepool:stop` does not reach them |
 
-Two things make it easy to leave running: `task nodepool:stop` does not reach a VM workspace at all,
-and a *stopped* GPU workspace still bills for its Hyperdisk, 200 GB by default. `task coder:workspaces` is the check; stopping from the dashboard is the control.
+Three consequences follow, and they matter more than any figure:
 
-Collapsing the control pool to a single zone via `node_locations` takes this to roughly $100/month at the cost of the HA posture in [§5](#5-compute). Destroying between sessions is the real control.
+**A stopped GPU workspace is not a free one.** It still bills for its Hyperdisk, 200 GB by default,
+and `gce-gpu-96gb` is by a wide margin the most expensive thing this deployment can create.
+`task coder:workspaces` is the check; stopping from the dashboard is the control, and deleting is
+what actually stops the disk.
+
+**Node counts are per zone.** `min_count = 1` / `max_count = 3` on the pinned single-zone workspace
+pool means one node to three. Spread across three zones the same numbers mean three to nine — the
+trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
+
+**Destroying between sessions is the real control**, since it is the only thing that removes the
+control plane fee. See the shutdown options below for why nightly teardown is nonetheless
+impractical.
 
 ### Out-of-hours shutdown
 
@@ -646,10 +657,10 @@ Manually resizing an autoscaling pool is permitted here; the autoscaler simply t
 
 Counts are per zone, as everywhere else here, so a count of 1 restores three nodes.
 
-Persistent volumes and the database survive a stop; running workspaces do not. Overnight and at weekends this saves roughly two thirds of the ~$150 node line, but the ~$75 control plane fee continues while the cluster exists, as do disks and reserved addresses.
+Persistent volumes and the database survive a stop; running workspaces do not. Overnight and at weekends this reclaims most of the node cost, but the control plane fee continues while the cluster exists, as do disks and reserved addresses.
 
 Nightly `task destroy` would remove the control plane fee too, but is impractical: Certificate Manager re-provisioning has taken 15–30 minutes each morning here before Coder is reachable again, and Google documents a range extending to a few hours. `task destroy:lite` does not change that — it keeps the DNS zone and its delegation, but the certificate lives in `modules/k8s` and is destroyed with the rest. What it saves is the registrar step, not the morning wait.
 
-Pinning the workspace pool to one zone makes its limits literal: `min_count = 1` / `max_count = 3` is one node to three, roughly $100/month idle rising to $300 saturated. Were the pool still spread across three zones those same numbers would mean three nodes to nine — the trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
+Pinning the workspace pool to one zone makes its limits literal: `min_count = 1` / `max_count = 3` is one node to three. Were the pool still spread across three zones those same numbers would mean three nodes to nine — the trap worth remembering whenever a pool has no `single_zone` or `node_locations`.
 
-The warm node is a deliberate purchase: it costs ~$100/month to remove a ~2 minute wait from the first workspace start after an idle period. `task nodepool:stop` reclaims it out of hours.
+The warm node is a deliberate purchase: one node's standing cost to remove a ~2 minute wait from the first workspace start after an idle period. `task nodepool:stop` reclaims it out of hours.
