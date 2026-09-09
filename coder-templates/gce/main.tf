@@ -170,6 +170,24 @@ resource "coder_agent" "main" {
   startup_script = <<-EOT
     set -e
     # Code lives in git: the boot disk is convenience, not durable storage.
+
+    # TERM fallback. Ghostty advertises xterm-ghostty and kitty xterm-kitty,
+    # neither of which this image carries a terminfo entry for, and `coder ssh`
+    # passes the client's TERM straight through to the remote pty -- so tput,
+    # clear, less and anything curses-based break on an otherwise healthy
+    # workspace. The guard is written into the shell rc rather than exported
+    # here: this script runs once, in its own process, while TERM is set per
+    # session by the SSH pty request. It replaces only a TERM with no terminfo
+    # entry, so a valid one -- iTerm, Terminal.app, VS Code, the Coder web
+    # terminal -- is left alone. The boot disk survives a stop/start, so the
+    # marker grep is what stops every start appending another copy.
+    if ! grep -q coder-term-fallback "$HOME/.bashrc" 2>/dev/null; then
+      cat >>"$HOME/.bashrc" <<'RC'
+
+    # coder-term-fallback -- see the template's startup_script.
+    if ! infocmp "$TERM" >/dev/null 2>&1; then export TERM=xterm-256color; fi
+    RC
+    fi
   EOT
 
   metadata {

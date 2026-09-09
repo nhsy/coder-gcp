@@ -71,6 +71,10 @@ directly — at the defaults, `est. cost running` reads `~$0.08/hr · ~$59/mo` a
   deliberately holds no roles at all — it exists only so the metadata server will sign a token.
 - **The VM is rebuilt if it is renamed.** The template ignores name and image drift for exactly this
   reason, so a new Ubuntu release in the family does not silently replace your machine.
+- **An unknown `TERM` falls back to `xterm-256color`.** Ghostty and kitty advertise a terminfo entry
+  the image does not carry, and `coder ssh` hands it straight to the remote shell, which breaks
+  `tput`, `clear`, `less` and vim. The shell rc replaces only a `TERM` the box cannot resolve, so a
+  valid one is left as it is.
 
 Templates are described in the repository [`README.md`](../../README.md); what this one provisions
 and why is [§8](../../docs/ARCHITECTURE.md#8-identity-and-templates).

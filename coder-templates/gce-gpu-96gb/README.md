@@ -104,5 +104,10 @@ Everything in the [`gce`](../gce/README.md) template applies here too: no extern
 Cloud NAT and Private Google Access, an agent that authenticates by instance identity, and a service
 account holding no roles.
 
+- **An unknown `TERM` falls back to `xterm-256color`.** Ghostty and kitty advertise a terminfo entry
+  the image does not carry, and `coder ssh` hands it straight to the remote shell, which breaks
+  `tput`, `clear`, `less` and vim. The shell rc replaces only a `TERM` the box cannot resolve, so a
+  valid one is left as it is.
+
 Templates are described in the repository [`README.md`](../../README.md); what this one provisions
 and why is [§8](../../docs/ARCHITECTURE.md#8-identity-and-templates).

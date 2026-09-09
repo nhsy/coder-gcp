@@ -169,6 +169,45 @@ resource "coder_agent" "main" {
   startup_script = <<-EOT
     set -e
     # Code lives in git: the home volume is convenience, not durable storage.
+
+    # TERM fallback. Ghostty advertises xterm-ghostty and kitty xterm-kitty,
+    # neither of which this image carries a terminfo entry for, and `coder ssh`
+    # passes the client's TERM straight through to the remote pty -- so tput,
+    # clear, less and anything curses-based break on an otherwise healthy
+    # workspace. The guard is written into the shell rc rather than exported
+    # here: this script runs once, in its own process, while TERM is set per
+    # session by the SSH pty request. It replaces only a TERM with no terminfo
+    # entry, so a valid one -- iTerm, Terminal.app, VS Code, the Coder web
+    # terminal -- is left alone. /home/coder persists across restarts, so
+    # the marker grep is what stops every start appending another copy.
+    if ! grep -q coder-term-fallback "$HOME/.bashrc" 2>/dev/null; then
+      cat >>"$HOME/.bashrc" <<'RC'
+
+    # coder-term-fallback -- see the template's startup_script.
+    if ! infocmp "$TERM" >/dev/null 2>&1; then export TERM=xterm-256color; fi
+    RC
+    fi
+
+    # ...and a .profile to source it from, which this template needs and the gce
+    # ones do not. ssh and the web terminal both start a LOGIN shell, and a login
+    # shell reads .profile, .bash_profile or .bash_login -- never .bashrc. On the
+    # VMs useradd --create-home copies /etc/skel, whose .profile sources .bashrc,
+    # so the guard above is reached. Here the home PVC is mounted over the
+    # image's /home/coder and hides that skel copy, so a fresh workspace has no
+    # .profile at all and a login shell reads nothing: the guard is installed
+    # correctly and never runs. That is why htop failed under Ghostty on a pod
+    # while the same fix worked on a VM.
+    #
+    # Written only when absent, so a user's own .profile is never overwritten,
+    # and it fixes every later .bashrc customisation too rather than just TERM.
+    if [ ! -f "$HOME/.profile" ]; then
+      cat >"$HOME/.profile" <<'P'
+    # Sourced by login shells. The home volume is mounted over the image's
+    # /home/coder and hides the /etc/skel copy, so without this a login shell
+    # reads nothing at all -- see the template's startup_script.
+    [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+    P
+    fi
   EOT
 
   metadata {

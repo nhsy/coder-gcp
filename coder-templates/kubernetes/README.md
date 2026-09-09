@@ -39,6 +39,12 @@ remote backend. Nothing is opened to the network to make this work.
   network policy blackholes the node metadata server. Nothing in a workspace needs either.
 - **The image is a pinned tag** mirrored into the deployment's own Artifact Registry, not pulled
   from Docker Hub at start time. It changes when the deployment's operator bumps and re-mirrors it.
+- **An unknown `TERM` falls back to `xterm-256color`.** Ghostty and kitty advertise a terminfo entry
+  the image does not carry, and `coder ssh` hands it straight to the remote shell, which breaks
+  `tput`, `clear`, `less` and vim. The shell rc replaces only a `TERM` the box cannot resolve, so a
+  valid one is left as it is. The workspace also gets a `~/.profile` if it has none: the home volume
+  mounts over the image's `/home/coder` and hides the copy that would normally be there, and a login
+  shell — which is what `ssh` and the web terminal start — reads that file rather than `~/.bashrc`.
 
 Templates are described in the repository [`README.md`](../../README.md); what this one provisions
 and why is [§8](../../docs/ARCHITECTURE.md#8-identity-and-templates).
