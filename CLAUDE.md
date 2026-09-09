@@ -20,7 +20,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
 | `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
-| `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone. |
+| `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone, and the three committed template locks with it. |
 | `task destroy` | Tear everything down, innermost first. Confirms once, then unattended. |
 | `task destroy:lite` | The same, stopped short of `prereqs` — the delegated zone survives. |
 
@@ -250,6 +250,23 @@ runs the agent under a `coder-agent.service` unit with `Restart=always` — `exe
 startup script instead would make the agent *be* `google-startup-scripts.service`, with nothing to
 restart it short of a reboot.
 
+**`startup.sh` installs Docker at first boot, and the group restart is the load-bearing part.** The
+packages are `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin` from
+Docker's own apt repository rather than Ubuntu's `docker.io`, which ships neither buildx nor compose
+as first-class plugins and trails upstream. The section sits **after** the agent unit is started, for
+the reason the GPU section does — a repository fetch plus five packages over Cloud NAT ahead of the
+agent delays the workspace becoming reachable on an instance that bills throughout — and it is
+guarded on `command -v docker` with every step explicitly non-fatal, since the script re-runs on
+every boot and an abort under `set -euo pipefail` after the agent is up reads as a broken boot rather
+than a slow mirror. **`usermod -aG docker coder` is then followed by
+`systemctl restart coder-agent.service`.** Supplementary groups are read once at process start and
+every `coder ssh` session is a child of the agent unit, which started before the `docker` group
+existed — so without the restart the user is in the group everywhere except the one place they use
+it, and `docker ps` fails on socket permissions until the workspace is stopped and started. The
+restart is conditional on the membership not already holding, so a reboot does not drop live sessions
+to fix nothing. `docker.service` is enabled by the package, so it survives a stop/start and the
+install does not repeat.
+
 **`startup.sh` is `file()`d, not `templatefile()`d.** Keeping it free of Terraform interpolation is
 what lets `shellcheck` and the pre-commit hook lint it as ordinary bash; a `.tftpl` would work only
 until the script grew a shell variable of its own, at which point every `$` would need writing as `$$`
@@ -268,6 +285,36 @@ Coder allows 32 characters for each half, so the join can overrun RFC1035 and fa
 **`disk_size` is `mutable = false` on purpose.** `initialize_params.size` is ForceNew, so a mutable
 parameter would offer a control that wipes the disk. Growable disks need the upstream shape instead — a
 standalone `google_compute_disk` attached with `auto_delete = false`.
+
+**Each template directory carries a `README.md`, and `coder templates push` is why.** The push tars
+the whole `--directory`, and Coder renders a `README.md` it finds there as the template's
+description in the workspace-creation UI — so this is the only documentation the person choosing a
+template actually sees. Keep them to roughly a screen and let them link to the root `README.md`
+rather than restating it; a template picker is not the place for the architecture.
+
+**The two VM templates state hourly cost twice, in the README and as `coder_metadata` items.** Both
+are derived: `local.instance_hourly_cost` is a map keyed on the `machine_type` parameter, holding
+**numbers rather than preformatted strings**, and `local.running_hourly_cost` adds
+`local.disk_hourly_cost` — arithmetic on `disk_size` over a 730-hour month — on top of it. **The
+running figure has to include the disk**; quoting the instance alone understates the workspace, and
+the disk is the term that does not stop when the instance does. `est. cost stopped` is that disk on
+its own. Keeping the map numeric is what makes the addition possible, and keying it on the parameter
+is what makes a second machine shape one more entry rather than a figure that quietly stops matching
+the instance beside it.
+
+**Metadata values are kept short deliberately** — they render in a narrow column, so the region and
+list-price caveats live in the template README rather than in the item. `provisioning` was
+*"Spot -- can be reclaimed at any time; the disk survives and the workspace restarts"* and is now
+just *"Spot -- reclaimable at any time"*, with the consequence spelled out in the README. The figures are `europe-west1` list prices from the **Cloud Billing Catalog API** —
+`https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus`, which authenticates with an
+ordinary `gcloud auth print-access-token` and is the authoritative source to re-check them against;
+`gcloud billing` has no `skus` subcommand. They are dated in the comment beside them, and the point
+of stating both a running and a *stopped* figure is that stopping a workspace stops the instance and
+not the disk, which is the part people are surprised by.
+
+On G4 the GPU is billed through the core and RAM SKUs rather than as a separate accelerator line —
+the same fact as the missing `guest_accelerator` block, seen from the billing side — so the hourly
+figure is `48 x core + 180 x RAM` and there is no third term to look for.
 
 #### The GPU path
 
@@ -335,10 +382,16 @@ reviewed rather than granted, so the template could be pushed and never built. S
 `PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS` instead, which carries a non-zero default limit — the same
 card, a different quota, and one the project already has.
 
-`scheduling` therefore sets `provisioning_model = "SPOT"` with `preemptible = true`, and
-**`automatic_restart` must be `false`**: Compute Engine rejects a Spot instance that asks to be
-restarted automatically, so the value that is correct for a standard instance is an apply-time error
-here. `instance_termination_action = "STOP"` is what makes a reclaim survivable — the instance stops
+`scheduling` therefore sets `provisioning_model = "SPOT"` **with `preemptible = true`, and both are
+required** — the second is not the redundant legacy twin of the first that it looks like. Dropping it
+was tried, and the build fails in about a second, before any capacity or quota check:
+`Invalid value for field 'resource.scheduling.provisioningModel': 'SPOT'. preemptible=false and
+provisioning_model=SPOT is contradicting.` `preemptible` is a plain bool in the provider schema, so
+an omitted field is not an absent one: it serialises as `preemptible: false`, and GCE rejects that
+against `SPOT` rather than ignoring it. This is also the shape Google's own provider documentation
+gives for a Spot instance. **`automatic_restart` must be `false`**: Compute Engine rejects a Spot
+instance that asks to be restarted automatically, so the value that is correct for a standard
+instance is an apply-time error here. `instance_termination_action = "STOP"` is what makes a reclaim survivable — the instance stops
 rather than being deleted, so the boot disk persists and the workspace restarts, which is the shape
 `desired_status` already models. The trade is that a workspace can vanish mid-session, which is why
 the README frames these as ephemeral demo machines.
@@ -398,6 +451,36 @@ version issue — it behaves identically on a CLI matching the server build.
 
 **Do not set `dir` on `coder_agent`.** The provider deprecated it, and it defaults to `$HOME`, which is
 already `/home/coder`. Setting it only produces warnings on every template push.
+
+### What local validation catches on a template, and what it does not
+
+A change that dropped `preemptible = true` from the GPU template's `scheduling` block passed
+`terraform validate`, passed `tflint`, and **pushed successfully**; it failed only when a workspace
+build reached `instances.insert`, with *"Invalid value for field
+`resource.scheduling.provisioningModel`: `SPOT`. preemptible=false and provisioning_model=SPOT is
+contradicting"*. Everything short of a real build was tested against a reproduction of it, and none
+of them caught it — `terraform validate`, bundled `tflint`, `tflint` with
+`tflint-ruleset-google` v0.34.0 (proven active: it rejects a bogus `machine_type`), and `terraform
+plan`'s exit code. The provider declares `preemptible` and `provisioning_model` independently with no
+`ConflictsWith`, `RequiredWith` or `CustomizeDiff`, so the invariant exists only in the GCE API; and
+`preemptible` is a non-nullable bool, so omitting it serialises as `false` rather than staying unset.
+There is no `coder templates push --dry-run` and no `coder templates plan` in CLI v2.37.0, and the
+push runs a server-side *plan*, which never calls `instances.insert` — which is why a broken version
+pushes green.
+
+What does work locally is worth knowing, because it is more than it looks. `terraform validate` runs
+per template directory; `gce` and `gce-gpu-96gb` already carry a `.terraform/`, and `kubernetes`
+needs `terraform -chdir=coder-templates/kubernetes init -backend=false` first, which needs network
+but neither GCP credentials nor a Coder session. `terraform plan` also runs locally with `-var`
+values: the `coder` provider needs no running server — `data.coder_workspace.me` resolves to
+synthetic defaults with generated UUIDs and a `coder_parameter` falls back to its `default` — but
+real GCP credentials **are** needed, because `data "google_compute_image"` genuinely hits the API.
+
+So the order for a template change is `task lint`, then `validate`, then **read the rendered plan's
+relevant block by eye** rather than checking the plan's exit code, and then a throwaway workspace
+build for anything touching instance creation. The build is the only complete check, and for this
+class of fault it fails in about a second — before any quota or capacity check — so it is cheap
+enough to be the default.
 
 ### CPU bursts, memory does not
 
@@ -464,6 +547,10 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 
 - **A Cloud SQL instance takes two `deletion_protection` flags, and the tier is coupled to the edition.** `deletion_protection` on `google_sql_database_instance` is Terraform-side — the provider refuses to plan the destroy — while `settings.deletion_protection_enabled` is API-side and rejects it server-side; a lab teardown needs both false, and `modules/cloudsql` drives them from the one `cloudsql_deletion_protection` variable so they cannot be set apart. Same class of trap as `deletion_protection` on the GKE cluster, doubled. The edition is the neighbouring one: with `settings.edition` unset, the google provider defaults POSTGRES_16 and later to `ENTERPRISE_PLUS`, which only accepts `db-perf-optimized-N-*` tiers, so the lab's shared-core `db-g1-small` fails at create with `Invalid Tier (...) for (ENTERPRISE_PLUS) Edition` — hence `var.cloudsql_edition`, defaulting to `ENTERPRISE`. Shared-core buys the lab a third of the cost of `db-custom-1-3840` and gives up two things in return: no Cloud SQL SLA, and no `REGIONAL` standby — so raising `cloudsql_availability_type` means raising `cloudsql_tier` to a dedicated core first.
 
+- **`coder show <workspace>` does not render `coder_metadata` items.** It lists the resources and
+  nothing beneath them, so verifying template metadata from the CLI concludes the items are missing
+  when they are present. They are in the dashboard, and at
+  `/api/v2/workspacebuilds/<build-id>/resources` over the API. This has cost time more than once.
 - **DNS delegation is a manual, blocking step**, and the most likely place for a build to stall — the certificate sits in `PROVISIONING` with no useful error until it resolves. `task delegation-wait` after `task prereqs`; see the phased sequence above.
 - **Bitnami images must be pinned to `bitnamilegacy/`** ([§7](docs/ARCHITECTURE.md#7-data-layer)). A values typo that drops an `image:` override surfaces as `ImagePullBackOff` on a tag that looks correct, because the chart's own default tag no longer exists.
 - **`task clean` deliberately leaves Terraform state alone.** With no remote backend, `terraform.tfstate` is the only record of what exists in GCP. State deletion lives behind `task clean:state`; `task destroy` is what you actually want.
@@ -481,6 +568,7 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 - **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. Never a wrapper task that only calls another: `setup` was one, wrapping an `init` task, and the pair is now the single task `setup` with no alias at all. Two names for one thing is worth it only when both are already in people's fingers, which `bootstrap` is and `init` was not.
 - **A task with one caller and no standalone use is a `cmd:`, not a task.** `setup` used to call a `task: apis` that nothing else called; it now runs `scripts/enable-apis.sh` directly. The test is whether an operator would ever reach for it alone — `apis-list` survives that test and stays, because it answers a question during a failure; `apis` did not, because re-running it means re-running `setup`, which is idempotent and takes seconds. Adding a task for every step turns `task --list` into an implementation diagram.
 - **`task ui` and `task coder:admin-password` are the only macOS-only tasks**, using `open` and `pbcopy`. Both sit in the README's main sequence, so anything replacing or imitating them needs `xdg-open` and `xclip`/`wl-copy` fallbacks to work on Linux. Nothing else in the repo assumes a host OS.
+- **The three `coder-templates/*/.terraform.lock.hcl` are committed, and the root and per-module locks are not** — `.gitignore` carries that split and the reasoning. A template lock is not a local artefact: `coder templates push` tars it into the template version and coderd reads it to cache providers per version, so an untracked one hands a deployment input to whatever the pushing machine had on disk, and a lock recording only `darwin_arm64` fails provider verification outright on the in-cluster `linux_amd64` provisioner. **After any provider or module version change in a template, regenerate its lock for both platforms and re-push**, because what ships is the tar rather than the repository: `terraform -chdir=coder-templates/<name> providers lock -platform=linux_amd64 -platform=darwin_arm64`. `task clean` deliberately leaves them alone.
 - **Check provider versions, resource names and arguments against the Terraform MCP server rather than writing them from memory** — `mcp__terraform__search_providers` into `mcp__terraform__get_provider_details`, and `mcp__terraform__get_latest_provider_version` for the constraint. The Cloud SQL work earned this three times over, and none of the four were guessable from a plausible-looking configuration: `settings.edition` defaults to `ENTERPRISE_PLUS` on PostgreSQL 16 and later, which rejects every `db-custom-*` tier at create; `disk_autoresize` alongside a literal `disk_size` makes every subsequent apply plan the disk back down unless the field is in `ignore_changes`; and `deletion_policy` on both `google_service_networking_connection` and `google_sql_user` decides whether a teardown completes or wedges. The last pair is the argument for the rule on its own — a wrong default there fails the destroy, not the apply, which is the worst place to discover it.
 - **When planning, check Google Cloud behaviour against the Google knowledge MCP server** (`mcp__google-dev-knowledge__search_documents`, `mcp__google-dev-knowledge__answer_query`) rather than recalled documentation: service semantics, quotas and minimums, IAM role contents, propagation timing. Recalled figures are the ones that read as authoritative in a plan and are wrong by a version — the PSA `/24` minimum, which roles a built-in Cloud SQL user actually gets, how long a Cloud Armor policy takes to reach every edge. A plan built on a misremembered constraint fails at apply, after the review that should have caught it.
 - Large command output goes to `.tmp/` and is inspected with `grep`/`tail` rather than read wholesale.

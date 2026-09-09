@@ -1,0 +1,96 @@
+# GPU VM workspace
+
+A `g4-standard-48` — 48 vCPU, 180 GB of memory and one NVIDIA RTX PRO 6000 Blackwell with 96 GB of
+VRAM — with the GPU stack already installed. For training, inference and CUDA work.
+
+> **This is a demo machine, not somewhere to keep work.** It runs on Spot, so Compute Engine can
+> reclaim it at any time with little or no warning, and it is by a wide margin the most expensive
+> thing this deployment can create. Keep nothing on it you would mind losing.
+
+## Parameters
+
+| Parameter | What it does | Default | Changeable later |
+|---|---|---|---|
+| `machine_type` | `g4-standard-48` (48 vCPU, 180 GB, 96 GB VRAM) | `g4-standard-48` | yes |
+| `disk_size` | GB of Hyperdisk, 100-1000 | `200` | **no** |
+
+`disk_size` is fixed at create time on purpose — boot disk size is set when the instance is built,
+so a control that changed it would rebuild the VM and take the disk with it. The default is 200 GB
+because a CUDA image plus model weights needs it: Gemma 4 31B alone is ~20 GB quantised and ~62 GB
+unquantised.
+
+## IDEs
+
+PyCharm, over the agent's tunnel. It must be PyCharm **Professional**; Community cannot act as a
+remote backend.
+
+## Cost
+
+europe-west1 list prices, checked 2026-09-09. Estimates only — they exclude network egress and
+snapshots. There is no sustained-use discount to be had here in either column: accelerator machine
+types do not earn one. Price a real commitment in the
+[pricing calculator](https://cloud.google.com/products/calculator).
+
+A running workspace bills for the instance **and** its disk. At the defaults — `g4-standard-48` on
+Spot, 200 GB of Hyperdisk:
+
+| | Per hour | Per month, if left running |
+|---|---|---|
+| Instance, on **Spot**, as this template builds it | ~$1.41 | ~$1,030 |
+| Boot disk, `hyperdisk-balanced` at $0.088/GB-month | ~$0.02 | ~$17.60 |
+| **Running total** | **~$1.44** | **~$1,050** |
+| *Stopped* — the disk alone, the instance stops | ~$0.02 | **~$17.60** |
+
+For comparison, the same instance on demand rather than Spot would be ~$3.74/hr, so Spot is roughly
+62% off. A larger `disk_size` raises both the running and the stopped figure; the workspace page
+shows the arithmetic done for whatever you picked.
+
+> **A stopped workspace is not a free workspace.** Stopping stops the instance, not the disk, so a
+> stopped GPU workspace still bills ~$17.60/month for its Hyperdisk — and the cluster-wide
+> `task nodepool:stop` does not reach a VM workspace at all. **Delete the workspace when the demo is
+> done.** Stopping is for a lunch break; deleting is how you stop paying.
+
+The `est. cost running` and `est. cost stopped` items on the workspace page carry the same figures.
+
+## Spot, and what it means for you
+
+Spot is what makes this template work at all rather than a cost preference. Standard GPU capacity
+draws on a quota that starts at zero and needs a request that is reviewed rather than granted; Spot
+draws on a different quota that a project already has. The same card, and one you can actually get.
+
+- **A reclaim stops the instance rather than deleting it.** The disk survives and the workspace
+  restarts from the dashboard. You lose what was in memory, not what was on disk.
+- **A stop you did not ask for is not a fault.** If the workspace goes down on its own, that is
+  almost certainly a reclaim. Start it again.
+- **Capacity is not guaranteed.** A start can fail because there is no Spot capacity in the zone
+  right now. Try again shortly.
+
+## The GPU stack
+
+Ready on first boot, from the Deep Learning VM image: the NVIDIA driver, CUDA and PyTorch, plus
+`nvtop` for watching the card, Gemma 4 31B pulled into Ollama, and the image's own tutorial
+notebooks symlinked into your home directory.
+
+Two of the workspace's live metrics are about this, and both are expected to look unfinished for the
+first few minutes of a *new* workspace:
+
+| Metric | While starting | Once ready |
+|---|---|---|
+| **GPU Usage** | `driver not ready` | utilisation and VRAM used |
+| **Demo model** | `downloading` | `gemma4:31b ready` |
+
+The model pull is 19 GB and runs in the background, so the workspace is usable well before it
+finishes. It retries if it is interrupted and does not run again once it has succeeded, so stopping
+and starting the workspace will not drag it down a second time. `journalctl -u coder-gpu-demo` is
+the log if you want to watch it.
+
+`nvidia-smi` is the check on the card itself, and `nvtop` is the live view.
+
+## Good to know
+
+Everything in the [`gce`](../gce/README.md) template applies here too: no external IP, egress through
+Cloud NAT and Private Google Access, an agent that authenticates by instance identity, and a service
+account holding no roles.
+
+Templates are described in the repository [`README.md`](../../README.md); what this one provisions
+and why is [§8](../../docs/ARCHITECTURE.md#8-identity-and-templates).

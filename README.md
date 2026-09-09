@@ -100,6 +100,12 @@ Three, chosen when a workspace is created:
 | `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
 | `gce-gpu-96gb` | the same VM with one NVIDIA RTX PRO 6000 Blackwell | GPU work — training, inference, CUDA |
 
+Each has a README of its own — [`kubernetes`](coder-templates/kubernetes/README.md),
+[`gce`](coder-templates/gce/README.md), [`gce-gpu-96gb`](coder-templates/gce-gpu-96gb/README.md) —
+covering its parameters, its caveats and, for the two VM templates, what it costs per hour. Those
+are what Coder renders in the workspace-creation UI, so they are written for the person picking a
+template rather than for whoever deployed the stack.
+
 `task bootstrap` pushes all three. Push one on its own with `task coder:template:push`,
 `task coder:template:push:gce` or `task coder:template:push:gce-gpu-96gb`.
 
@@ -113,6 +119,12 @@ The pod template needs its image mirrored first — `var.image` is required and 
 is why `task bootstrap` runs `workspace-image:mirror` before the push. See
 [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
 
+Docker is real on the `gce` template rather than aspirational: `startup.sh` installs the engine from
+Docker's own apt repository at first boot, after the agent is up, and adds `coder` to the `docker`
+group — so `docker run` works without `sudo` on a fresh workspace. It is installed rather than baked
+into the image, so the first boot is slower than the ones after it; the mechanics are in
+[§8](docs/ARCHITECTURE.md#8-identity-and-templates).
+
 #### GPU workspaces are ephemeral
 
 `gce-gpu-96gb` is a `g4-standard-48` — 48 vCPU, 180 GB of memory and one NVIDIA RTX PRO 6000
@@ -125,7 +137,9 @@ Blackwell with 96 GB of VRAM — and it is a **demo machine, not somewhere to ke
   restarts from the dashboard. You lose what was in memory, not what was on disk.
 - **It is the most expensive thing here by a wide margin**, Spot discount included, and
   `task nodepool:stop` does not reach it. A *stopped* one still bills for its 200 GB disk. Delete
-  the workspace when the demo is done.
+  the workspace when the demo is done. The current per-hour figures live in
+  [the template's own README](coder-templates/gce-gpu-96gb/README.md#cost), which is also where the
+  dashboard's cost metadata comes from.
 - **It comes with the GPU stack ready**: NVIDIA driver, CUDA and PyTorch from the Deep Learning VM
   image, `nvtop` for watching the card, and Gemma 4 31B pulled into Ollama on first boot. The model
   pull is 19 GB and runs in the background, so the workspace is usable well before it finishes.
@@ -209,4 +223,6 @@ Docker is optional on the same terms. `task workspace-image:mirror` is the one t
 
 All are current major versions. `coder/coder` is used by the workspace templates only, never by the root graph. The breaking changes these constraints imply, and how the code accommodates them, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).
 
-**The constraint is all there is.** `.terraform.lock.hcl` is gitignored everywhere, so `terraform init` resolves afresh within these ranges on each machine and two machines can land on different patch versions. `terraform version` reports what a given checkout actually resolved, and is the thing to compare when a plan differs for no visible reason.
+**For the root graph the constraint is all there is.** `.terraform.lock.hcl` is gitignored there, so `terraform init` resolves afresh within these ranges on each machine and two machines can land on different patch versions. `terraform version` reports what a given checkout actually resolved, and is the thing to compare when a plan differs for no visible reason.
+
+**The workspace templates are pinned, and their locks are committed.** A template lock ships inside the template version that `coder templates push` uploads, so leaving it untracked would let the pushing machine's filesystem decide what a deployment runs — and a lock recording only that machine's platform fails provider verification on the `linux_amd64` provisioner in-cluster. All three carry `linux_amd64` and `darwin_arm64`; regenerate with `terraform -chdir=coder-templates/<name> providers lock -platform=linux_amd64 -platform=darwin_arm64` and re-push. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).

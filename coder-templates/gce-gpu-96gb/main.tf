@@ -77,6 +77,42 @@ locals {
   # A stopped workspace keeps its disk, so the instance resource has to exist
   # in both states -- see the comment on desired_status below.
   running = data.coder_workspace.me.start_count == 1
+
+  ###
+  # Cost, surfaced through coder_metadata because this is the most expensive
+  # thing the deployment can create and the dashboard otherwise says nothing
+  # about it. Figures are europe-west1 list prices from the Cloud Billing
+  # Catalog API, checked 2026-09-09, and they are estimates: they exclude
+  # network egress, snapshots and any discount an account carries. Price a real
+  # commitment at https://cloud.google.com/products/calculator instead.
+  #
+  # A map rather than a bare string, and numbers rather than preformatted
+  # strings. There is one machine type today; the map is what makes a second
+  # GPU shape one more entry rather than a figure that quietly stops matching
+  # the instance beside it, and keeping it numeric is what lets the disk be
+  # added to it below.
+  #
+  # On G4 the GPU is billed through the core and RAM SKUs rather than as an
+  # accelerator line, which is the same reason there is no guest_accelerator
+  # block below. Spot is roughly 62% off here, and there is no sustained-use
+  # discount to be had either way -- accelerator machine types do not earn one.
+  ###
+  instance_hourly_cost = {
+    # 48 vCPU x $0.020290/h + 180 GiB x $0.002436/h. On demand: ~$3.74/hr.
+    "g4-standard-48" = 1.4124
+  }
+
+  # Hyperdisk Balanced capacity in Belgium, $0.088/GiB-month. Capacity only:
+  # the template provisions no IOPS or throughput above the free baseline.
+  # 730 hours is the month Google bills against.
+  disk_monthly_cost = data.coder_parameter.disk_size.value * 0.088
+  disk_hourly_cost  = local.disk_monthly_cost / 730
+
+  # A running workspace bills for the instance AND its disk, so the running
+  # figure has to carry both -- quoting the instance alone understates what the
+  # workspace actually costs, and the disk is the term that does not stop when
+  # the instance does. Stopped is the disk on its own.
+  running_hourly_cost = local.instance_hourly_cost[data.coder_parameter.machine_type.value] + local.disk_hourly_cost
 }
 
 # One option today. Kept as a parameter rather than hardcoded so coder_metadata
@@ -258,6 +294,19 @@ resource "google_compute_instance" "workspace" {
   # asks to be restarted automatically, so the value that was right for a
   # standard instance is an apply-time error here. on_host_maintenance stays
   # TERMINATE because a GPU instance cannot live migrate either way.
+  #
+  # preemptible = true is REQUIRED here and is not the redundant legacy twin of
+  # provisioning_model it looks like. Removing it was tried and fails the build
+  # in about a second, before any capacity or quota check:
+  #
+  #   Error 400: Invalid value for field 'resource.scheduling.provisioningModel':
+  #   'SPOT'. preemptible=false and provisioning_model=SPOT is contradicting.
+  #
+  # preemptible is a plain bool in the provider's schema, so an omitted field is
+  # not an absent one -- it serialises as preemptible: false, and GCE rejects
+  # that against SPOT rather than ignoring it. The two are set together or the
+  # instance is not created. This is also the shape Google's own provider
+  # documentation gives for a Spot instance.
   scheduling {
     provisioning_model          = "SPOT"
     preemptible                 = true
@@ -340,15 +389,30 @@ resource "coder_metadata" "workspace" {
 
   # Surfaced in the dashboard because it changes what the workspace is, not just
   # what it costs: Compute Engine can reclaim a Spot instance at any time, and a
-  # user who does not know that reads the stop as a fault.
+  # user who does not know that reads the stop as a fault. Kept short because
+  # these render in a narrow column -- the README carries the consequence.
   item {
     key   = "provisioning"
-    value = "Spot -- can be reclaimed at any time; the disk survives and the workspace restarts"
+    value = "Spot -- reclaimable at any time"
   }
 
   item {
     key   = "disk size"
     value = "${data.coder_parameter.disk_size.value} GB"
+  }
+
+  # Two figures rather than one, because the second is the one that surprises
+  # people: stopping the workspace stops the instance, not the disk, and
+  # task nodepool:stop does not reach a VM workspace at all. Delete the
+  # workspace to stop paying for it.
+  item {
+    key   = "est. cost running"
+    value = format("~$%.2f/hr incl. disk", local.running_hourly_cost)
+  }
+
+  item {
+    key   = "est. cost stopped"
+    value = format("~$%.2f/mo (disk only)", local.disk_monthly_cost)
   }
 
   item {

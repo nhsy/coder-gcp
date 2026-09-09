@@ -337,6 +337,23 @@ The GCE template turns on capability the cluster cannot offer, and costs more at
   resource being destroyed, because destroying it would take the boot disk. Stopped, a workspace costs
   only its disk; running, an `e2-standard-2` VM workspace is roughly $50/month. **`task nodepool:stop` does not
   touch VM workspaces** — they are not on the node pool, so a forgotten running VM keeps billing.
+- **Docker is installed by `startup.sh` at first boot, not baked into an image.** The template stays
+  on the stock Ubuntu image family, so the engine arrives as five packages from Docker's own apt
+  repository rather than as Ubuntu's `docker.io`, which ships neither `buildx` nor `compose` as
+  first-class plugins and trails upstream. The section sits **after** the agent unit is started, for
+  the reason the GPU section does: it is a repository fetch plus a package install over Cloud NAT,
+  and anything ahead of the agent delays the workspace becoming reachable on an instance that bills
+  throughout. It is guarded on `command -v docker` and every step is non-fatal, because the script
+  re-runs on every boot and the file keeps `set -euo pipefail` — an abort after the agent is up
+  would present as a broken boot rather than as a slow mirror.
+- **`usermod -aG docker coder` is followed by a restart of `coder-agent.service`**, and the restart
+  is the load-bearing half. Supplementary groups are read once at process start, and every
+  `coder ssh` session is a child of the agent unit, which started before the `docker` group existed.
+  Without the restart the user is in the group everywhere except the one place they use it, and
+  `docker ps` fails on socket permissions until the workspace is stopped and started. The restart is
+  conditional on the membership not already holding, so a reboot does not drop live sessions to fix
+  nothing. `docker.service` is enabled by the package, so the engine survives a stop/start and the
+  install does not repeat.
 - **PyCharm only.** The VS Code modules the Kubernetes template carries are deliberately absent: a
   narrower surface means fewer things installing themselves into the boot disk on every start.
 
@@ -525,7 +542,7 @@ Both teardown tasks open by dropping the Coder CLI session — `coder logout` de
 
 ### Provider versions
 
-All providers are constrained to current major versions and verified against the Terraform registry. The constraint is the whole of the pinning: `.terraform.lock.hcl` is gitignored, so each `terraform init` resolves within these ranges rather than reproducing a recorded version.
+All providers are constrained to current major versions and verified against the Terraform registry. For the root graph and its modules the constraint is the whole of the pinning: `.terraform.lock.hcl` is gitignored there, so each `terraform init` resolves within these ranges rather than reproducing a recorded version.
 
 | Provider | Constraint |
 |---|---|
@@ -536,6 +553,8 @@ All providers are constrained to current major versions and verified against the
 | `hashicorp/http` | `~> 3.4` |
 | `hashicorp/random` | `~> 3.6` |
 | `coder/coder` | `~> 2.0` — workspace templates only |
+
+**The three workspace templates are the exception, and their locks are committed.** A template lock is not a local artefact at all: `coder templates push` tars it into the template version, and coderd reads it to cache providers per version, so an untracked one makes a deployment input out of whatever the pushing machine happened to have on disk. That is not hypothetical — `kubernetes` was pushed carrying no lock while `gce` and `gce-gpu-96gb` shipped locks whose `h1:` hashes covered `darwin_arm64` alone, and coderd runs the provisioner in-cluster on `linux_amd64`, where a lock holding only the workstation's platform fails provider verification outright rather than merely missing the cache. The fix is a lock carrying both platforms rather than no lock: with nothing to verify against, every build re-downloads instead, measured at 14–22s per build. All three were regenerated with `terraform -chdir=coder-templates/<name> providers lock -platform=linux_amd64 -platform=darwin_arm64`, which is also how they must be regenerated after any provider or module version change — and the push has to follow, because the lock ships in the tar rather than being read from the repository.
 
 Three breaking changes across the google 6 to 8 and kubernetes 2 to 3 jumps affect this configuration. All are already accommodated:
 
@@ -598,11 +617,16 @@ Approximately **$400/month** at idle:
 **VM workspaces sit outside that table entirely, and `gce-gpu-96gb` sits well outside it.** A running
 `e2-standard-2` `gce` workspace is roughly $50/month; a `g4-standard-48` carries a full RTX PRO 6000
 Blackwell and is priced accordingly — substantially more per hour than any line above, with no
-sustained-use discount, since accelerator-attached machine types do not earn one. Price it in the
-[pricing calculator](https://cloud.google.com/products/calculator) for your region rather than
-against these figures. Two things make it easy to leave running: `task nodepool:stop` does not reach
-a VM workspace at all, and a *stopped* GPU workspace still bills for its Hyperdisk, 200 GB by
-default. `task coder:workspaces` is the check; stopping from the dashboard is the control.
+sustained-use discount, since accelerator-attached machine types do not earn one. **The per-hour
+figures for both VM templates live in the template READMEs** —
+[`gce`](../coder-templates/gce/README.md#cost) and
+[`gce-gpu-96gb`](../coder-templates/gce-gpu-96gb/README.md#cost) — dated, `europe-west1` list, and
+the same values the workspace page shows as `coder_metadata`. One home for a volatile number, and it
+is the one the person creating the workspace is already looking at. Price your own region in the
+[pricing calculator](https://cloud.google.com/products/calculator) rather than against any of it.
+
+Two things make it easy to leave running: `task nodepool:stop` does not reach a VM workspace at all,
+and a *stopped* GPU workspace still bills for its Hyperdisk, 200 GB by default. `task coder:workspaces` is the check; stopping from the dashboard is the control.
 
 Collapsing the control pool to a single zone via `node_locations` takes this to roughly $100/month at the cost of the HA posture in [§5](#5-compute). Destroying between sessions is the real control.
 

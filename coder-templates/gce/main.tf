@@ -71,6 +71,36 @@ locals {
   # A stopped workspace keeps its disk, so the instance resource has to exist
   # in both states -- see the comment on desired_status below.
   running = data.coder_workspace.me.start_count == 1
+
+  ###
+  # Cost, surfaced through coder_metadata for the same reason the gce-gpu-96gb
+  # template does it: a VM workspace is not on a node pool, so nothing in the
+  # cluster's cost story covers it and task nodepool:stop does not reach it.
+  # The figures are small here, and that is worth showing rather than leaving
+  # to be assumed -- the contrast with the GPU template is the useful part.
+  #
+  # europe-west1 list prices from the Cloud Billing Catalog API, checked
+  # 2026-09-09. Estimates: E2 earns a sustained-use discount of up to 30% that
+  # these do not include, and they exclude egress and snapshots. Price a real
+  # commitment at https://cloud.google.com/products/calculator instead.
+  ###
+  # Numbers rather than preformatted strings, so the disk can be added to them
+  # below. E2 core $0.02399337/h, RAM $0.00321609/GiB-h, both EMEA-wide.
+  instance_hourly_cost = {
+    "e2-standard-2" = 0.0737 # 2 vCPU, 8 GiB
+    "e2-standard-4" = 0.1474 # 4 vCPU, 16 GiB
+  }
+
+  # Balanced PD capacity, $0.10/GiB-month. 730 hours is the month Google bills
+  # against.
+  disk_monthly_cost = data.coder_parameter.disk_size.value * 0.10
+  disk_hourly_cost  = local.disk_monthly_cost / 730
+
+  # A running workspace bills for the instance AND its disk, so the running
+  # figure has to carry both -- quoting the instance alone understates what the
+  # workspace actually costs, and the disk is the term that does not stop when
+  # the instance does. Stopped is the disk on its own.
+  running_hourly_cost = local.instance_hourly_cost[data.coder_parameter.machine_type.value] + local.disk_hourly_cost
 }
 
 data "coder_parameter" "machine_type" {
@@ -255,6 +285,18 @@ resource "coder_metadata" "workspace" {
   item {
     key   = "disk size"
     value = "${data.coder_parameter.disk_size.value} GB"
+  }
+
+  # Two figures rather than one, because stopping the workspace stops the
+  # instance and not the disk.
+  item {
+    key   = "est. cost running"
+    value = format("~$%.2f/hr incl. disk", local.running_hourly_cost)
+  }
+
+  item {
+    key   = "est. cost stopped"
+    value = format("~$%.2f/mo (disk only)", local.disk_monthly_cost)
   }
 
   item {
