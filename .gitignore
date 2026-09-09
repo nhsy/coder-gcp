@@ -1,33 +1,35 @@
 # Local .terraform directories
 **/.terraform/*
 
-# Terraform lock files, all of them, everywhere -- root, child modules and
-# workspace templates alike. Treated as local artefacts rather than as
-# committed state.
+# Terraform lock files. Split deliberately: the workspace template locks are
+# committed, the root and per-module ones are not.
 #
-# Two things this gives up, recorded because neither is obvious from the diff
-# that removed them and both will be felt before they are explained:
+# The template locks are tracked because they are not local artefacts at all --
+# `coder templates push` tars them into the template version, and coderd reads
+# one to cache providers per version. Untracked, what ships is whatever the
+# machine doing the push happened to have on disk, so a deployment input ends up
+# governed by local filesystem state. That is exactly what happened: kubernetes
+# was pushed with no lock at all while the other two carried darwin_arm64-only
+# hashes, and coderd runs the provisioner in-cluster on linux_amd64, where a
+# lock holding only the workstation's platform fails provider verification
+# outright rather than merely missing the cache. The fix for that is a lock
+# carrying both platforms, not the absence of one -- with no lock there is
+# nothing to verify against, so every build re-downloads instead, measured at
+# 14-22s per build.
 #
-#   The root lock pinned the resolved provider versions, so machines and CI
-#   agreed on google 8.1.0 and kubernetes 3.2.1 rather than each resolving
-#   afresh within the ~> constraints. Version drift between two machines is now
-#   possible and will present as a plan that differs for no visible reason.
-#   Nothing records the versions that were pinned any more; `terraform version`
-#   on a given checkout is the only answer to what it actually resolved.
-#
-#   The template locks were read by coderd, which caches providers per template
-#   version from the lockfile in the pushed tar. Without one, every workspace
-#   build re-downloads them -- measured at 14-22s per build -- and the
-#   linux_amd64 hashes they carried mattered because coderd runs the
-#   provisioner in-cluster, where a lockfile holding only the workstation's
-#   platform fails provider verification outright rather than merely missing
-#   the cache. Absent a lockfile there is nothing to verify against, so the
-#   cost is the download rather than a failure.
-#
-# Regenerate a template's lock locally with:
+# Regenerate them, both platforms, after any provider or module version change:
 #   terraform -chdir=coder-templates/<name> providers lock \
 #     -platform=linux_amd64 -platform=darwin_arm64
+#
+# The root lock stays ignored, and what that gives up is recorded here because
+# it is real: it pinned the resolved provider versions, so machines and CI
+# agreed on google 8.1.0 and kubernetes 3.2.1 rather than each resolving afresh
+# within the ~> constraints. Drift between two machines is possible and will
+# present as a plan that differs for no visible reason. Nothing records the
+# versions that were pinned; `terraform version` on a given checkout is the only
+# answer to what it actually resolved.
 **/.terraform.lock.hcl
+!coder-templates/*/.terraform.lock.hcl
 
 # Working notes and development plans, not project documentation.
 # The as-built design lives in docs/ARCHITECTURE.md.
