@@ -343,11 +343,17 @@ three of them — which is what happened. Record the reasoning here and the arit
 
 #### The GPU path
 
-`coder-templates/gce-gpu-96gb` is `coder-templates/gce` with the accelerator deltas and nothing else
-— same identity model, same base64 `coder-init-b64` metadata key, same `ignore_changes` on `name`
-and `image`, same PyCharm-only IDE module. **It needs no networking and no IAM change**, which is
-the reason the machine type is what it is: `g4-standard-6` is the fractional shape and is offered in
-`us-central1-b` alone, and reaching a second region would have meant a second subnet, Cloud Router,
+`coder-templates/gce-gpu-96gb` is `coder-templates/gce` with the accelerator deltas, less the Docker
+install — same identity model, same base64 `coder-init-b64` metadata key, same `ignore_changes` on
+`name` and `image`, same PyCharm-only IDE module. **Its `startup.sh` carries no Docker section at
+all**, so the group-restart reasoning above applies to the `gce` script alone: the boot image is a
+PyTorch Deep Learning VM with CUDA already in place and the demo path is Ollama under systemd, both
+of which reach the GPU directly rather than through a container runtime. `docker` is simply absent
+on a GPU workspace — check the script rather than assuming parity with `gce`, because the two are
+otherwise close enough to invite it.
+
+**It needs no networking and no IAM change**, which is the reason the machine type is what it is:
+`g4-standard-6` is the fractional shape and is offered in `us-central1-b` alone, and reaching a second region would have meant a second subnet, Cloud Router,
 NAT, static IPs and Cloud Armor entries. `g4-standard-48` — 48 vCPU, 180 GB, one full RTX PRO 6000
 Blackwell with 96 GB of VRAM — is in `europe-west1-b` like every other workspace, so `workspace-snet-<id>`, the NAT addresses
 and the allowlist are all reused untouched. `coderWorkspaceCompute_<id>` already carries the disk
