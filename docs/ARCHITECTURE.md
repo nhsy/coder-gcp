@@ -509,7 +509,7 @@ Each phase's plan is cumulative, because every module consumes the previous one'
 
 Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until the full graph has been applied.
 
-`terraform apply -target` prints a *"resource targeting is for exceptional circumstances"* warning on every run. That is expected here. `task apply` runs the untargeted graph; a clean no-op there confirms the phased sequence produced the same state the full graph would.
+`terraform apply -target` prints a *"resource targeting is for exceptional circumstances"* warning on every run. That is expected here. `task tf:apply` runs the untargeted graph; a clean no-op there confirms the phased sequence produced the same state the full graph would.
 
 Two data sources in `modules/prereqs` (`google_project`, `google_compute_zones`) read through APIs that the same module enables, so they carry an explicit `depends_on` that defers the read to apply time. Without it, the first plan against a fresh project fails with `SERVICE_DISABLED`.
 
@@ -525,7 +525,7 @@ Three of those are waits rather than applies, because an apply returns as soon a
 
 `curl-check` then closes it, and is the one step that reports rather than gates. `armor-wait` proves the endpoint from inside the cluster, against the NAT addresses on the allowlist; `curl-check` proves it from the operator's machine, against the management IP — a different allowlist entry, so a green `armor-wait` says nothing about whether the dashboard is reachable. `curl` without `-f` exits 0 on a 5xx, so it prints the status and does not fail the run. It only runs if `armor-wait` passed; after a red one, `task gateway-check` is the outside-in check to reach for.
 
-`tf-init` and `validate` are `run: once`. Every phase task carries `deps: [validate]` and `validate` carries `deps: [tf-init]`, and Task's default `run: always` collapses a repeated dependency only within a single task's own resolution — a `- task:` entry in `cmds` is a fresh invocation that brings its deps with it. Without `once`, `task all` re-initialises and re-validates once per phase.
+`tf:init` and `validate` are `run: once`. Every phase task carries `deps: [validate]` and `validate` carries `deps: [tf:init]`, and Task's default `run: always` collapses a repeated dependency only within a single task's own resolution — a `- task:` entry in `cmds` is a fresh invocation that brings its deps with it. Without `once`, `task all` re-initialises and re-validates once per phase.
 
 ### Owner bootstrap
 
@@ -581,7 +581,7 @@ Every other API in [§2](#2-project-and-identity) is declared in `modules/prereq
 
 All are set `disable_on_destroy = false`, so tearing down the lab does not disable services other work in the project may depend on.
 
-This and the environment checks in `task deps` are the whole of `task setup`. It deliberately does not run `terraform init` — every phase task reaches `tf-init` through `validate`, so a phase initialises whether or not setup ran — and it does not install the commit hooks, because setup is on the path of `task all` and a deploy has no business registering git hooks.
+This and the environment checks in `task deps` are the whole of `task setup`. It deliberately does not run `terraform init` — every phase task reaches `tf:init` through `validate`, so a phase initialises whether or not setup ran — and it does not install the commit hooks, because setup is on the path of `task all` and a deploy has no business registering git hooks.
 
 ---
 

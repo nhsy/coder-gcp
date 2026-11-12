@@ -57,7 +57,7 @@ That is the whole deployment. `task` on its own lists every task, and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) explains what each phase builds and why.
 
 **`task setup` is not optional on a fresh project, and `task prereqs` will not do it for you.** The
-phase tasks depend on `tf-init`, so Terraform itself is initialised either way — which is exactly why
+phase tasks depend on `tf:init`, so Terraform itself is initialised either way — which is exactly why
 `task setup` no longer runs it. What setup does that nothing else does is `task deps` and
 `scripts/enable-apis.sh`, and the second is the chicken and egg:
 `modules/prereqs` enables the project's APIs through Terraform, which cannot happen until Service

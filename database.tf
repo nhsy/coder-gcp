@@ -31,7 +31,7 @@ resource "random_password" "db" {
 # creating its replacement. create_before_destroy inverts that: a rotation must
 # never leave the secret with no accessible version.
 #
-# Created by the untargeted `task apply`, not by `task prereqs` or `task infra`:
+# Created by the untargeted `task tf:apply`, not by `task prereqs` or `task infra`:
 # it is a dependent of random_password.db, and targeting reaches a target's
 # dependencies, never its dependents.
 ###

@@ -109,7 +109,7 @@ probe() {
     200) return 0 ;;
     403)
       echo "  Denied by Cloud Armor. Your management IP is not in the allowlist." >&2
-      echo "  It is read at plan time; re-run 'task apply' if your address changed." >&2
+      echo "  It is read at plan time; re-run 'task tf:apply' if your address changed." >&2
       return "${RC_BROKEN}"
       ;;
     500 | 502 | 503 | 504)
