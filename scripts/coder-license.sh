@@ -14,17 +14,36 @@
 # not added again. The JWT is read from the file and passed by stdin, never as
 # an argument, so it never reaches the process table.
 #
+# It then makes sure the external provisioners are connected, because applying
+# the licence is not enough on its own. A provisioner that dials an unlicensed
+# coderd gets a 403 and stops trying for good -- the process stays up and the
+# pod stays Ready, since the chart has no probes -- so every provisioner started
+# before the licence is inert until restarted. Comparing connected daemons with
+# the Deployment's replica count catches that, and catches it on a re-run too.
+#
 set -euo pipefail
 
-readonly USAGE="usage: coder-license.sh <tfvars> <edition> <deployment-url>"
+readonly USAGE="usage: coder-license.sh <tfvars> <edition> <deployment-url> <namespace>"
 readonly TFVARS="${1:?${USAGE}}"
 readonly EDITION="${2:?${USAGE}}"
 readonly URL="${3:?${USAGE}}"
+readonly NAMESPACE="${4:?${USAGE}}"
+readonly DEPLOYMENT="coder-provisioner"
 
 if [[ "${EDITION}" != "premium" ]]; then
   echo "coder_edition is ${EDITION}; no licence to apply."
   exit 0
 fi
+
+# Checked up front: without jq the claims parse below fails silently and the
+# licence would be reported as malformed, and kubectl is what restarts inert
+# provisioners. Both are optional elsewhere in the repo, so neither is assumed.
+for tool in jq kubectl; do
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "${tool} is required to apply a Premium licence. See 'task deps'." >&2
+    exit 1
+  fi
+done
 
 # Resolved into a variable and checked, so a missing value stops here rather
 # than handing an empty licence to the CLI, which would prompt for one.
@@ -67,10 +86,50 @@ if ! existing="$(coder licenses list -o json 2>/dev/null)"; then
   exit 1
 fi
 
-if jq -e --argjson c "${claims}" 'any(.[]?; .claims == $c)' <<<"${existing}" >/dev/null; then
-  echo "Licence already applied. Nothing to do."
+# The CLI adds a license_expires_human claim to every listed licence, which the
+# JWT does not carry, so it is dropped before comparing. Without that the match
+# never succeeds, the licence is added again, and the server's unique index on
+# the JWT rejects the duplicate with a 500.
+if jq -e --argjson c "${claims}" \
+  'any(.[]?; (.claims | del(.license_expires_human)) == $c)' <<<"${existing}" >/dev/null; then
+  echo "Licence already applied."
+else
+  printf '%s' "${license}" | coder licenses add -f - >/dev/null
+  echo "Licence applied."
+fi
+
+# Connected daemons against the replicas that should be connected. The list
+# omits offline daemons by default, so stale entries from replaced pods do not
+# count towards the total.
+connected() {
+  coder provisioner list -o json 2>/dev/null | jq 'length' 2>/dev/null || echo 0
+}
+
+if ! want="$(kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" \
+  -o jsonpath='{.spec.replicas}' 2>/dev/null)" || [[ -z "${want}" ]]; then
+  echo "Could not read deployment/${DEPLOYMENT} in ${NAMESPACE}. Run 'task credentials' first." >&2
+  exit 1
+fi
+
+have="$(connected)"
+if (( have >= want )); then
+  echo "${have} of ${want} external provisioners connected."
   exit 0
 fi
 
-printf '%s' "${license}" | coder licenses add -f - >/dev/null
-echo "Licence applied."
+echo "${have} of ${want} external provisioners connected; restarting them so they dial the licensed deployment."
+kubectl -n "${NAMESPACE}" rollout restart "deployment/${DEPLOYMENT}" >/dev/null
+kubectl -n "${NAMESPACE}" rollout status "deployment/${DEPLOYMENT}" --timeout=10m >/dev/null
+
+for _ in $(seq 1 30); do
+  have="$(connected)"
+  if (( have >= want )); then
+    echo "${have} of ${want} external provisioners connected."
+    exit 0
+  fi
+  sleep 10
+done
+
+echo "Only ${have} of ${want} external provisioners connected after a restart." >&2
+echo "Check 'kubectl -n ${NAMESPACE} logs deployment/${DEPLOYMENT}'." >&2
+exit 1

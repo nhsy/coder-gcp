@@ -28,12 +28,13 @@ readonly REQUIRED_TOOLS=(terraform gcloud dig)
 
 # tool:the task that needs it
 readonly OPTIONAL_TOOLS=(
-  "kubectl:task status, coder:logs, gateway:status"
+  "kubectl:task status, coder:logs, gateway:status, coder:license (premium)"
   "helm:task test:all"
   "git:the commit hooks"
   "pre-commit:the commit hooks"
   "shellcheck:task lint and the shellcheck commit hook"
   "coder:task coder:bootstrap and the coder: tasks"
+  "jq:task coder:license (premium)"
   "docker:task image:mirror"
 )
 

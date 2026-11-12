@@ -58,9 +58,12 @@ resource "helm_release" "coder_provisioner" {
   version    = var.coder_chart_version
   namespace  = kubernetes_namespace_v1.coder[0].metadata[0].name
 
-  # The licence is applied by task coder:license, after the apply. Until then an
-  # unlicensed provisioner cannot register, and waiting on readiness here would
-  # time out the apply over a step that is not Terraform's to take.
+  # Waiting would prove nothing: the chart sets no probes, so the pods are Ready
+  # whether or not they registered. And they cannot register yet -- the licence
+  # is applied by task coder:license after the apply, and a provisioner that
+  # dials an unlicensed coderd gets a 403 and stops trying. That task restarts
+  # the Deployment and waits for the daemons to connect, which is the check
+  # that means something.
   wait    = false
   timeout = 600
 

@@ -45,19 +45,9 @@ coder:
       value: provisioner
       effect: NoSchedule
 
-  # Preferred only. The cluster autoscaler ignores preferred rules, so this
-  # spreads pods across nodes that already exist but adds none for the purpose.
-  affinity:
-    podAntiAffinity:
-      preferredDuringSchedulingIgnoredDuringExecution:
-        - weight: 100
-          podAffinityTerm:
-            labelSelector:
-              matchExpressions:
-                - key: app.kubernetes.io/name
-                  operator: In
-                  values: ["coder-provisioner"]
-            topologyKey: topology.kubernetes.io/zone
+  # No affinity between provisioners. The cluster autoscaler consolidates
+  # under-used nodes, so a zone spread would only be undone -- evicting a build
+  # each time -- and the pods pack onto as few nodes as fit them.
 
   env:
     - name: CODER_URL

@@ -295,7 +295,8 @@ variable "provisioner_node_pool" {
 
   default = {
     provisioner = {
-      # Two 1000m / 1Gi provisioner pods share a node; three replicas hold two.
+      # Provisioner pods are 1000m / 1Gi each and pack onto as few nodes as
+      # fit them; max_count bounds how far the pool can grow.
       machine_type = "e2-standard-4"
 
       # Per zone, as everywhere else. min_count = 0 is a floor rather than an

@@ -164,10 +164,11 @@ coder:
       value: "${premium ? "true" : "false"}"
 %{ if premium ~}
 
-    # Premium only, as is telemetry above (off in community). Each of these is a
-    # licensed feature (aibridge, audit_log,
-    # connection_log, boundary), so community renders none of them. AI Gateway
-    # is the current name for AI Bridge; CODER_AIBRIDGE_ENABLED is deprecated.
+    # Premium only, as is telemetry above (off in community). AI Gateway is on
+    # by default in 2.38.7 and is set explicitly so a changed default cannot
+    # turn it off; it is the current name for AI Bridge, and
+    # CODER_AIBRIDGE_ENABLED is deprecated. The retentions govern licensed
+    # features (audit_log, connection_log, boundary).
     - name: CODER_AI_GATEWAY_ENABLED
       value: "true"
 

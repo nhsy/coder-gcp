@@ -201,7 +201,7 @@ Premium also moves every build out of `coderd` onto external provisioner pods on
 
 ## Requirements
 
-`task all` needs Terraform >= 1.9, `gcloud` with application-default credentials, `dig` and [Task](https://taskfile.dev) itself — and nothing else. `task deps` checks exactly that set and fails on any of them.
+`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig` and [Task](https://taskfile.dev) itself — and nothing else. `task deps` checks exactly that set and fails on any of them.
 
 Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the operational tasks, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
 

@@ -19,7 +19,7 @@ data "google_client_config" "current" {}
 
 # Zones the region actually offers, rather than a hardcoded europe-west1-b that
 # silently becomes wrong the moment var.region changes. compute.googleapis.com
-# is a bootstrap API enabled by task init, so unlike the data sources in
+# is a bootstrap API enabled by task setup, so unlike the data sources in
 # modules/prereqs this one needs no depends_on to defer the read.
 data "google_compute_zones" "available" {
   project = var.project
@@ -59,10 +59,11 @@ locals {
   coder_replicas = coalesce(var.coder_replicas, var.coder_replicas_by_edition[var.coder_edition])
 
   # The database follows the edition for the same reason the replica count
-  # does, one layer down. Every coderd replica forks CODER_PROVISIONER_DAEMONS
-  # terraform processes per concurrent build and each of those hammers the
-  # database, so a premium deployment arrives at three replicas and nine
-  # provisioners against the instance a community one serves with three. A
+  # does, one layer down. Every concurrent build is a terraform process that
+  # hammers the database, and premium adds three coderd replicas -- each its own
+  # set of connections and background work -- to the three external provisioners
+  # that run its builds, against the one replica and three in-process daemons a
+  # community instance serves. A
   # shared-core tier is burstable rather than guaranteed, which is the right
   # trade for the second case and the wrong one for the first -- and it is the
   # database that shows it, since coderd was already throttled in 48.6% of

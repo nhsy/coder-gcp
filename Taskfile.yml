@@ -371,9 +371,11 @@ tasks:
   # and the module's own deletion policies -- REMOVE_PEERING on the service
   # networking connection, ABANDON on the SQL user -- are what actually let the
   # peering go. It is there to make the ordering deterministic: the instance
-  # goes before the peering that carries its address, in a step of its own,
-  # where a stall would be legible rather than buried in a sweep. A no-op in
-  # in-cluster mode, where the module holds nothing.
+  # goes before the peering that carries its address, in the same step as
+  # module.gke -- the two are independent, so one plan takes both down in
+  # parallel -- and ahead of the sweep, so a stall shows before the network
+  # step rather than inside it. A no-op in in-cluster mode, where the module
+  # holds nothing.
   ###
 
   # First step of both teardowns, and the reason either completes in one run.
@@ -712,7 +714,7 @@ tasks:
   # when the CLI is signed in to some other deployment.
   coder:license:
     desc: Apply the Premium licence from the tfvars to the deployment (premium only)
-    cmd: ./scripts/coder-license.sh {{.TFVARS}} "{{.EDITION | default "community"}}" "https://{{.DOMAIN}}"
+    cmd: ./scripts/coder-license.sh {{.TFVARS}} "{{.EDITION | default "community"}}" "https://{{.DOMAIN}}" {{.NAMESPACE}}
 
   # Reads terraform output for the same reason coder:template:push:gce does --
   # the registry name carries the deployment's random suffix, and a template
@@ -850,8 +852,9 @@ tasks:
       # leaves one only on the run that creates the account.
       - task: coder:session
       # After the session, because it calls the API, and before the pushes: in
-      # premium a push's server-side plan runs on an external provisioner, and an
-      # unlicensed one cannot register. A no-op in community.
+      # premium a push's server-side plan runs on an external provisioner, and
+      # one that dialled before the licence never retries: the task restarts
+      # them and waits until they are connected. A no-op in community.
       - task: coder:license
       - task: image:mirror
       # --yes, because this chain has to run unattended and the push asks

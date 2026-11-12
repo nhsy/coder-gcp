@@ -1,5 +1,7 @@
 terraform {
-  required_version = ">= 1.9.0"
+  # 1.10 for ephemeral input variables: coder_license in variables.tf. The
+  # modules need only 1.9, and keep that floor.
+  required_version = ">= 1.10.0"
 
   required_providers {
     google = {
