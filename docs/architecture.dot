@@ -115,7 +115,7 @@ digraph coder_on_gke {
 
         coderd [fillcolor = "#CEEAD6" penwidth = 1.8 color = "#34A853" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/k8s/deploy.png"/></TD>
-          <TD ALIGN="LEFT" BALIGN="LEFT"><B>coderd</B><BR/><FONT POINT-SIZE="8.5">replicas from coder_edition<BR/>provisionerd in-process</FONT></TD></TR></TABLE>>]
+          <TD ALIGN="LEFT" BALIGN="LEFT"><B>coderd</B><BR/><FONT POINT-SIZE="8.5">replicas from coder_edition<BR/>provisionerd in-process (community)</FONT></TD></TR></TABLE>>]
 
         postgres [fillcolor = "#E8F5EA" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/sts.png"/></TD>
@@ -133,6 +133,24 @@ digraph coder_on_gke {
         // router drawing coderd's edge to PostgreSQL through the sidecar.
         { rank = same; postgres; sqlproxy }
         postgres -> sqlproxy [style = invis]
+      }
+
+      // Dashed throughout: premium only. The external provisioners live in the
+      // coder namespace but on their own tainted pool, and take over every
+      // build -- coderd's in-process daemons drop to zero.
+      subgraph cluster_ns_prov {
+        label     = "ns: coder   pool: provisioner · tainted · premium only"
+        labeljust = "l"
+        fontsize  = 9
+        fontcolor = "#3C4043"
+        style     = "rounded,filled,dashed"
+        color     = "#C4E0CD"
+        fillcolor = "#FFFFFF"
+        margin    = 10
+
+        prov [fillcolor = "#FFFFFF" color = "#34A853" style = "filled,rounded,dashed" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+          <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/deploy.png"/></TD>
+          <TD ALIGN="LEFT" BALIGN="LEFT"><B>coder-provisioner</B><BR/><FONT POINT-SIZE="8.5">external provisionerd · PSK<BR/>premium: runs every build</FONT></TD></TR></TABLE>>]
       }
 
       subgraph cluster_ns_ws {
@@ -181,7 +199,7 @@ digraph coder_on_gke {
 
       gpuvm [fillcolor = "#FEEFC3" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/gcp/compute-engine.png"/></TD>
-        <TD ALIGN="LEFT" BALIGN="LEFT"><B>GPU workspace VM</B><BR/><FONT POINT-SIZE="8.5">g4-standard-48 · europe-west1-c<BR/>RTX PRO 6000, 96 GB VRAM</FONT></TD></TR></TABLE>>]
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>GPU workspace VM</B><BR/><FONT POINT-SIZE="8.5">g4-standard-48 · europe-west1-b<BR/>RTX PRO 6000, 96 GB VRAM</FONT></TD></TR></TABLE>>]
 
       vmsnet [fillcolor = "#FFFFFF" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/vpc.png"/></TD>
@@ -246,6 +264,7 @@ digraph coder_on_gke {
   coderd -> sqlproxy [label = "  127.0.0.1:5432", style = dashed]
   sqlproxy -> sql [label = "  IAM auth · TLS 1.3\n  over PSA", style = dashed]
 
+  prov -> coderd [label = "  PSK", style = dashed]
   coderd -> ws1 [label = "  provision", style = dashed]
   ws1 -> coderd [label = "  agent dials out\n  (no inbound ports)"]
   ws2 -> coderd [style = dashed]

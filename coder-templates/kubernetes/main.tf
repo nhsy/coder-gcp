@@ -102,8 +102,8 @@ data "coder_parameter" "cpu" {
   # CPU, not memory, is what caps workspace density here. Two 4-core pods would
   # request 4000m against the ~3431m an e2-standard-4 has left after GKE's
   # DaemonSets, so a node took exactly one workspace and the pool's max_count = 3
-  # capped the whole deployment at three. At 2 cores and 4 GB two fit per node,
-  # which is six. Users who want JetBrains' comfortable floor for a remote
+  # capped the whole deployment at three. At 2 cores and 4 GB three fit per node,
+  # which is nine. Users who want JetBrains' comfortable floor for a remote
   # backend can still pick 4 cores and 8 GB; it just costs a node to itself.
   default = "2"
   mutable = true

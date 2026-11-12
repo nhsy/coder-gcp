@@ -46,7 +46,7 @@ locals {
 
   # Extra coderd replicas only buy availability if they can coordinate -- shared
   # agent connections, one leader for background work -- and that coordination
-  # is a Premium feature. On the AGPL build they are cost and a scheduling
+  # is a Premium feature. Without a licence they are cost and a scheduling
   # constraint without the availability they imply, so community runs one.
   # Three is Coder's validated-architecture floor once licensed, held from the
   # smallest tier through 2,000 users.

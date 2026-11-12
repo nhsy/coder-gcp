@@ -4,7 +4,7 @@ Terraform for a [Coder](https://coder.com) control plane on GKE Standard, with d
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture — what this Terraform creates, and why.
 
-This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools, and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
+This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools (three in premium, which adds one for external provisioners), and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
 ![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs including a GPU VM shape, all egressing through Cloud NAT](docs/architecture.png)
 
@@ -29,8 +29,8 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin:secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
-| `coder-templates/gce-gpu-96gb` | The same VM template with one NVIDIA RTX PRO 6000 Blackwell attached, pushed with `task coder:template:push:gce-gpu-96gb`. Needs GPU quota, which is zero by default |
-| `environments/dev.tfvars.example` | The per-deployment values — project, region, domain and owner identity — as placeholders. **Copy it to `environments/dev.tfvars` before running anything** — that path is gitignored and is what the Taskfile reads. Lab sizing lives in `variables.tf` as defaults. Use another name and pass `TFVARS=environments/<name>.tfvars` |
+| `coder-templates/gce-gpu-96gb` | The same VM template with one NVIDIA RTX PRO 6000 Blackwell attached, pushed with `task coder:template:push:gce-gpu-96gb`. Runs on Spot capacity, whose GPU quota has a non-zero default |
+| `environments/dev.tfvars.example` | The per-deployment values — project, region, domain, owner identity, database mode and edition — as placeholders. **Copy it to `environments/dev.tfvars` before running anything** — that path is gitignored and is what the Taskfile reads. Lab sizing lives in `variables.tf` as defaults. Use another name and pass `TFVARS=environments/<name>.tfvars`; every task reads from that file |
 
 ## Usage
 
@@ -188,7 +188,7 @@ carries a full RTX PRO 6000. Stopping the pools is not stopping the deployment: 
 
 `coder_edition` is `community` or `premium`, validated to reject anything else, and the replica count follows from it — **one for community, three for premium**, the latter being Coder's validated-architecture floor. It defaults to `community` in `variables.tf`; set it in your tfvars to change it.
 
-Extra replicas only buy availability if they can coordinate, and that coordination is licensed — see [§5](docs/ARCHITECTURE.md#scheduling). Licensing the deployment is three lines in `environments/dev.tfvars`, which is git-ignored:
+Extra replicas only buy availability if they can coordinate, and that coordination is licensed — see [§5](docs/ARCHITECTURE.md#scheduling). Licensing the deployment is two lines in `environments/dev.tfvars`, which is git-ignored:
 
 ```hcl
 coder_edition = "premium"
@@ -197,13 +197,13 @@ coder_license = "<licence JWT>"
 
 Premium also moves every build out of `coderd` onto external provisioner pods on their own tainted `provisioner` node pool, and turns on the licensed features: AI Gateway, telemetry, 90-day audit, connection and Boundary log retention, and a 22:00 Europe/London default quiet-hours schedule. Terraform refuses to plan premium without a licence but never stores it, and `task bootstrap` applies it to Coder from the tfvars.
 
-`coder_replicas` overrides the pairing and is null by default. Note that at one replica `coderd` is a single point of failure alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
+`coder_replicas` overrides the pairing and is null by default. Note that at one replica `coderd` is a single point of failure (alongside the database, in `in-cluster` mode): draining its node interrupts the dashboard and API until it reschedules.
 
 ## Requirements
 
-`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig` and [Task](https://taskfile.dev) itself — and nothing else. `task deps` checks exactly that set and fails on any of them.
+`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails on the first four. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on two waits, `pod:wait` and `armor:wait`, that do, so without it the run fails straight after a successful apply. Premium bootstrap also needs `jq`.
 
-Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the operational tasks, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
+Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the final waits of `task all`, by the operational tasks and by `coder:license` in premium, `jq` by `coder:license` in premium, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
 
 [Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 

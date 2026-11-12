@@ -392,7 +392,7 @@ tasks:
   # Targeting helm_release.coder_prereqs in a destroy plan already reaches its
   # dependents; helm_release.coder is named for legibility, not necessity.
   gateway:teardown:
-    desc: Uninstall the Gateway objects and wait for GKE to release the Cloud Armor policy
+    desc: Uninstall the Coder and Gateway releases and wait for GKE to release the Cloud Armor policy
     cmds:
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s.helm_release.coder -target=module.k8s.helm_release.coder_prereqs -auto-approve {{.CLI_ARGS}}
       - ./scripts/gateway-teardown.sh {{.PROJECT}}
@@ -428,7 +428,7 @@ tasks:
   # dependents, never its dependencies, so prereqs survives. That is the whole
   # difference from `task destroy`, and it is worth a second task because the
   # zone's nameservers survive with it -- the rebuild is `task infra -> k8s ->
-  # apply` with no registrar step, which is the one part of the sequence that is
+  # tf:apply` with no registrar step, which is the one part of the sequence that is
   # not Terraform's to do.
   #
   # The Coder database, its users and every workspace go with the cluster.
@@ -712,8 +712,9 @@ tasks:
 
   # Reads coder_license from the tfvars and applies it through Coder's API, the
   # only way coderd loads a licence -- neither Helm chart needs it. A no-op in
-  # community and when the licence is already applied, and it refuses to act
-  # when the CLI is signed in to some other deployment.
+  # community. Otherwise it adds the licence unless one with identical claims is
+  # applied, always checks the provisioners are connected and restarts them if
+  # not, and refuses to act when the CLI is signed in to some other deployment.
   coder:license:
     desc: Apply the Premium licence from the tfvars to the deployment (premium only)
     cmd: ./scripts/coder-license.sh {{.TFVARS}} "{{.EDITION | default "community"}}" "https://{{.DOMAIN}}" {{.NAMESPACE}}
@@ -752,7 +753,8 @@ tasks:
       {{.REGISTRY}}
 
   # The subnetwork and service account names carry the deployment's random
-  # suffix, so this task reads terraform output -- deliberately, and only here.
+  # suffix, so this task reads terraform output -- deliberately, like the other
+  # template pushes, image:mirror and coder:bootstrap, which read the registry.
   # It is a task-level var rather than a global one so the lookup does not run
   # on every `task` invocation, and the CLAUDE.md rule about preferring tfvars
   # does not bite: a template push necessarily happens after the full stack is
@@ -820,15 +822,15 @@ tasks:
   # password version, coder:init probes /api/v2/users/first, the mirror skips a
   # tag already present, and a template push is a new version by design.
   coder:bootstrap:
-    desc: Create the owner account, mirror the workspace image and push all three templates
+    desc: Create the owner account, apply the licence (premium), mirror the workspace image and push all three templates
     aliases: [bootstrap]
     vars:
       REGISTRY:
         sh: terraform output -raw artifact_registry_url
-    # mirror-image.sh tests `docker info` too, but it does so at step three --
+    # mirror-image.sh tests `docker info` too, but it does so at step five --
     # by which point coder:init has created the owner account and the chain has
     # half-completed. Re-running is safe, so this is not a correctness fix; it
-    # is that "Docker is not running" arriving after two steps of output reads
+    # is that "Docker is not running" arriving after four steps of output reads
     # as a bootstrap fault rather than a stopped daemon. Fail before anything
     # has been done.
     #
@@ -861,7 +863,7 @@ tasks:
       - task: image:mirror
       # --yes, because this chain has to run unattended and the push asks
       # `Upload "<dir>"? (yes/no)` otherwise -- which does not hang on a
-      # non-terminal stdin, it dies with a bare `error: EOF` after the three
+      # non-terminal stdin, it dies with a bare `error: EOF` after the five
       # steps above have already run. coder:template:push leaves it to CLI_ARGS
       # so an interactive push still confirms; here it is set for the caller.
       - task: coder:template:push
@@ -876,11 +878,10 @@ tasks:
       # adding a template means editing both places.
       - task: coder:template:push:gce
         vars: {CLI_ARGS: "--yes"}
-      # gce-gpu-96gb is pushed unconditionally, like the others. It will appear
-      # in the UI on a project with no GPU quota and fail at build rather than
-      # at push -- that is a quota grant, not a fault in the deployment, and it
-      # beats a template that is silently absent on the one project that does
-      # have quota.
+      # gce-gpu-96gb is pushed unconditionally, like the others. Its builds can
+      # still fail when the zone has no Spot G4 capacity -- that is availability,
+      # not a fault in the deployment, and a build rejected for it explains
+      # itself where a silently absent template would not.
       - task: coder:template:push:gce-gpu-96gb
         vars: {CLI_ARGS: "--yes"}
 

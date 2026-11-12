@@ -136,7 +136,7 @@ else
   # Explicit, because a workspace with no GPU registers and looks healthy in
   # the dashboard exactly like one with a working GPU. A silent absence must
   # never read as a clean boot.
-  echo "### CODER GPU: FAILED -- nvidia-smi still does not answer after the fallback installer"
+  echo "### CODER GPU: FAILED -- nvidia-smi does not answer after the driver wait"
 fi
 
 # The image ships runnable GPU material already, which is why no CUDA samples,
