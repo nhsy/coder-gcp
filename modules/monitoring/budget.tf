@@ -27,7 +27,7 @@ resource "google_billing_budget" "project" {
   provider = google.billing
 
   billing_account = data.google_project.billing[0].billing_account
-  display_name    = "Coder lab (${var.unique_id})"
+  display_name    = "${var.project}-budget"
 
   budget_filter {
     projects        = ["projects/${data.google_project.billing[0].number}"]
