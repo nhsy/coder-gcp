@@ -192,7 +192,7 @@ variable "node_pools" {
 variable "coder_chart_version" {
   description = "Version of the Coder Helm chart"
   type        = string
-  default     = "2.37.0"
+  default     = "2.38.7"
 }
 
 variable "coder_edition" {

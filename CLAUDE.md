@@ -495,7 +495,7 @@ of them caught it — `terraform validate`, bundled `tflint`, `tflint` with
 plan`'s exit code. The provider declares `preemptible` and `provisioning_model` independently with no
 `ConflictsWith`, `RequiredWith` or `CustomizeDiff`, so the invariant exists only in the GCE API; and
 `preemptible` is a non-nullable bool, so omitting it serialises as `false` rather than staying unset.
-There is no `coder templates push --dry-run` and no `coder templates plan` in CLI v2.37.0, and the
+There is no `coder templates push --dry-run` and no `coder templates plan` in CLI v2.38, and the
 push runs a server-side *plan*, which never calls `instances.insert` — which is why a broken version
 pushes green.
 
