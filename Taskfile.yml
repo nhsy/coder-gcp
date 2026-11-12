@@ -466,15 +466,23 @@ tasks:
   #
   # Resizes every pool. Terraform's declared node_count is left untouched, so
   # `nodepool:start` restores them by reconciling the drift.
+  #
+  # In premium the provisioner Deployment is parked first: its pods would go
+  # Pending and the autoscaled provisioner pool would bring a node straight
+  # back for them. provisioner-scale.sh records the replica count and restores
+  # it after the pools are back, and is a no-op in community.
   ###
   nodepool:stop:
     desc: Scale all node pools to zero. Coder goes offline; data survives
-    cmd: ./scripts/resize-nodes.sh {{.PROJECT}} {{.REGION}} 0
+    cmds:
+      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} stop
+      - ./scripts/resize-nodes.sh {{.PROJECT}} {{.REGION}} 0
 
   nodepool:start:
-    desc: Restore all node pools to their declared sizes
+    desc: Restore all node pools to their declared sizes, and the provisioners in premium
     cmds:
       - task: gke
+      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} start
 
   nodepool:resize:
     desc: "Resize a node pool. Usage: task nodepool:resize -- <count> [pool]"
