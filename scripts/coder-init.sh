@@ -53,7 +53,7 @@ admin_password() {
   id="${matches}"
 
   if ! gcloud secrets versions access latest --secret "${id}" --project "${project}" 2>/dev/null; then
-    echo "${id} has no version yet. Run 'task coder:admin-secrets' to generate one." >&2
+    echo "${id} has no version yet. Run 'task coder:admin:secrets' to generate one." >&2
     return 1
   fi
 }
@@ -72,7 +72,7 @@ first_user_exists() {
     200) return 0 ;;
     000)
       echo "No response from ${url}." >&2
-      echo "Run 'task gateway-check' to test DNS, TLS and the Cloud Armor allowlist." >&2
+      echo "Run 'task gateway:check' to test DNS, TLS and the Cloud Armor allowlist." >&2
       exit 1
       ;;
     *)
@@ -108,7 +108,7 @@ main() {
 
   if first_user_exists "${url}"; then
     echo "The owner account already exists at ${url}. Nothing to do."
-    echo "Run 'task coder:login' to authenticate, or 'task coder:admin-password' for the password."
+    echo "Run 'task coder:login' to authenticate, or 'task coder:admin:password' for the password."
     return 0
   fi
 
@@ -156,7 +156,7 @@ main() {
 
   echo
   echo "Owner created and this CLI is now logged in."
-  echo "Password: task coder:admin-password"
+  echo "Password: task coder:admin:password"
   echo "Next: task coder:template:push -- --yes"
 }
 

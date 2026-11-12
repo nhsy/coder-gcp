@@ -3,9 +3,9 @@
 # Block until every pod matching a selector is Ready.
 #
 # This sits between the apply and armor-check.sh in `task all`, and it is there
-# for the error message rather than for the wait. armor-check curls the public
+# for the error message rather than for the wait. armor:check curls the public
 # Coder URL from inside the cluster, so a coderd that is not yet serving comes
-# back as a 502 through the load balancer -- which armor-check reports as "the
+# back as a 502 through the load balancer -- which armor:check reports as "the
 # load balancer or Coder itself may be unhealthy" on a task whose name says
 # Cloud Armor. Failing here instead names the pod that is not ready.
 #
@@ -13,7 +13,7 @@
 # already waited for this and the check passes immediately. It is the paths
 # that do not go through a fresh apply that need it: a pod rescheduled after the
 # apply returned, a re-run of `task all` over an existing deployment, or an
-# armor-check run by hand.
+# armor:check run by hand.
 #
 # `kubectl wait` cannot start the job on its own. Given a selector that matches
 # nothing it exits 1 with "no matching resources found" rather than waiting for
@@ -76,8 +76,8 @@ main() {
     exit 1
   fi
 
-  # Fail fast on the one condition waiting cannot fix, as delegation-check and
-  # armor-check both do: no namespace means no credentials or no `task k8s`,
+  # Fail fast on the one condition waiting cannot fix, as delegation:check and
+  # armor:check both do: no namespace means no credentials or no `task k8s`,
   # and neither is a state that appears on its own.
   if ! kubectl get namespace "${namespace}" >/dev/null 2>&1; then
     echo "Cannot reach the '${namespace}' namespace." >&2

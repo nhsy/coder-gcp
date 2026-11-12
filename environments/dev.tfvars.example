@@ -42,7 +42,7 @@ dns_domain = "coder.example.com"
 region = "europe-west1"
 
 # The initial Coder owner, created by task coder:init. The matching password is
-# generated into Secret Manager by task coder:admin-secrets and never lives here.
+# generated into Secret Manager by task coder:admin:secrets and never lives here.
 coder_admin_email    = "you@example.com"
 coder_admin_username = "admin"
 

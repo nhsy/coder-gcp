@@ -27,7 +27,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
 | `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
-| `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin-secrets` and `task coder:init` create the owner account |
+| `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin:secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |
 | `coder-templates/gce-gpu-96gb` | The same VM template with one NVIDIA RTX PRO 6000 Blackwell attached, pushed with `task coder:template:push:gce-gpu-96gb`. Needs GPU quota, which is zero by default |
 | `environments/dev.tfvars.example` | The per-deployment values — project, region, domain and owner identity — as placeholders. **Copy it to `environments/dev.tfvars` before running anything** — that path is gitignored and is what the Taskfile reads. Lab sizing lives in `variables.tf` as defaults. Use another name and pass `TFVARS=environments/<name>.tfvars` |
@@ -70,8 +70,8 @@ Three things to expect on a first run:
 - **The registrar step is the only part that is not Terraform's.** `task all` polls five minutes
   for the delegation; register inside that window and it carries on, otherwise it stops there and
   you run it again.
-- **`armor-wait`, its last gating step, can still go red over a good apply** while the certificate is still
-  issuing — 15–30 minutes here, up to a few hours per Google. Re-run `task armor-check` before
+- **`armor:wait`, its last gating step, can still go red over a good apply** while the certificate is still
+  issuing — 15–30 minutes here, up to a few hours per Google. Re-run `task armor:check` before
   reading it as a failure: 000 means the certificate is still coming, 403 means the allowlist is
   genuinely wrong.
 - **`task bootstrap` is separate** (it is `coder:bootstrap`, aliased) because `task all` leaves a
@@ -116,7 +116,7 @@ task coder:delete -- <name>
 ```
 
 The pod template needs its image mirrored first — `var.image` is required and has no default — which
-is why `task bootstrap` runs `workspace-image:mirror` before the push. See
+is why `task bootstrap` runs `image:mirror` before the push. See
 [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for what each template provisions.
 
 Docker is real on the `gce` template rather than aspirational: `startup.sh` installs the engine from
@@ -163,7 +163,7 @@ The lab sizing beside it is `ZONAL` with no point-in-time recovery; `REGIONAL` a
 production shape and are two edits away. `coderd` is unchanged by the switch — both modes hand it the
 same `coder-db-url` secret and differ only in the host inside it — but **nothing migrates between the
 two**, in either direction, so switching a live deployment starts an empty database. `task cloudsql`
-applies the instance on its own, `task cloudsql-status` reports the instance and the sidecar's log
+applies the instance on its own, `task cloudsql:status` reports the instance and the sidecar's log
 together, and `task status` includes the same line. See
 [§7](docs/ARCHITECTURE.md#7-data-layer) for why the proxy is a sidecar and why the instance never
 gets a public IP.
@@ -210,7 +210,7 @@ Everything else is contributor tooling, reported as absent rather than fatal and
 
 The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap, template pushes and workspace creation. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
 
-Docker is optional on the same terms. `task workspace-image:mirror` is the one task that uses it — a registry-to-registry copy, so Docker provides `buildx imagetools` and its credential helper rather than building or storing anything locally — but `task coder:bootstrap` checks for a running daemon as a precondition, before the mirror step it wraps. That check passes when the image is already mirrored, since the mirror is skipped then and Docker is not needed. `task deps` warns separately when the client is installed but the daemon is not running.
+Docker is optional on the same terms. `task image:mirror` is the one task that uses it — a registry-to-registry copy, so Docker provides `buildx imagetools` and its credential helper rather than building or storing anything locally — but `task coder:bootstrap` checks for a running daemon as a precondition, before the mirror step it wraps. That check passes when the image is already mirrored, since the mirror is skipped then and Docker is not needed. `task deps` warns separately when the client is installed but the daemon is not running.
 
 ### Provider versions
 

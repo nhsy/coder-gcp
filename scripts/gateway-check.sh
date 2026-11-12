@@ -114,7 +114,7 @@ probe() {
       ;;
     500 | 502 | 503 | 504)
       echo "  Reached the load balancer but not a healthy backend." >&2
-      echo "  Check 'task gateway-status' and 'task coder:logs'." >&2
+      echo "  Check 'task gateway:status' and 'task coder:logs'." >&2
       return "${RC_BROKEN}"
       ;;
     *) return "${RC_UNEXPECTED}" ;;
@@ -157,7 +157,7 @@ main() {
   fi
 
   # Worth naming explicitly: a zone with no A records still delegates, so
-  # task delegation-check passes and the certificate reaches ACTIVE while
+  # task delegation:check passes and the certificate reaches ACTIVE while
   # nothing resolves. "Could not resolve" reads like a delegation problem.
   if [[ -z "$(dig +short A "${domain}" "${RESOLVER}")" ]]; then
     echo "No A record for ${domain}." >&2

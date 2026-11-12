@@ -19,7 +19,7 @@ readonly PASSWORD_SECRET="coder-admin-password"
 
 # The secret id carries the random suffix modules/prereqs appends, and a
 # targeted apply never writes the secret_ids output, so the name has to be
-# discovered rather than read from state. cert-status looks its certificate up
+# discovered rather than read from state. cert:status looks its certificate up
 # by domain for the same reason.
 #
 # The filter matches against the full resource path -- projects/N/secrets/ID --
@@ -82,7 +82,7 @@ main() {
 
   if [[ "${mode}" == "--show" ]]; then
     if ! has_version "${project}" "${id}"; then
-      echo "No version of ${id} yet. Run 'task coder:admin-secrets' first." >&2
+      echo "No version of ${id} yet. Run 'task coder:admin:secrets' first." >&2
       exit 1
     fi
     gcloud secrets versions access latest --secret "${id}" --project "${project}"
@@ -95,7 +95,7 @@ main() {
   # the secret no longer matches it. Rotation is a deliberate act, not a re-run.
   if has_version "${project}" "${id}"; then
     echo "${id} already has a version; leaving it alone."
-    echo "Copy it with 'task coder:admin-password'."
+    echo "Copy it with 'task coder:admin:password'."
     return 0
   fi
 

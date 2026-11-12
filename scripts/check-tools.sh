@@ -28,13 +28,13 @@ readonly REQUIRED_TOOLS=(terraform gcloud dig)
 
 # tool:the task that needs it
 readonly OPTIONAL_TOOLS=(
-  "kubectl:task status, coder:logs, gateway-status"
+  "kubectl:task status, coder:logs, gateway:status"
   "helm:task test:all"
   "git:the commit hooks"
   "pre-commit:the commit hooks"
   "shellcheck:task lint and the shellcheck commit hook"
   "coder:task coder:bootstrap and the coder: tasks"
-  "docker:task workspace-image:mirror"
+  "docker:task image:mirror"
 )
 
 # `command -v docker` proves the client binary is installed and nothing more.
@@ -55,7 +55,7 @@ docker_daemon() {
     printf '  ok      docker daemon\n'
   else
     printf '  WARN    docker is installed but its daemon is not running\n'
-    printf '          start it before task workspace-image:mirror or coder:bootstrap\n'
+    printf '          start it before task image:mirror or coder:bootstrap\n'
   fi
 }
 

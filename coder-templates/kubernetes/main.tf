@@ -81,7 +81,7 @@ variable "namespace" {
 # workspaces running whichever image their node happened to have. Failing the
 # push is better than that. task coder:template:push supplies it.
 variable "image" {
-  description = "Workspace container image, as a pinned tag in this deployment's Artifact Registry. Mirror one with task workspace-image:mirror"
+  description = "Workspace container image, as a pinned tag in this deployment's Artifact Registry. Mirror one with task image:mirror"
   type        = string
 
   validation {

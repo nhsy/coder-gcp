@@ -42,7 +42,7 @@ password="$("${SCRIPT_DIR}/coder-admin-secrets.sh" "${PROJECT}" --show | tr -d '
 
 if [[ -z "${password}" ]]; then
   echo "Could not read the owner password from Secret Manager in ${PROJECT}." >&2
-  echo "Run 'task coder:admin-secrets' first, or 'task coder:login' to sign in by hand." >&2
+  echo "Run 'task coder:admin:secrets' first, or 'task coder:login' to sign in by hand." >&2
   exit 1
 fi
 

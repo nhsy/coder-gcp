@@ -129,7 +129,7 @@ report_failure() {
          kubectl describe pod "${POD}" -n "${NAMESPACE}" 2>&1 | tail -20 >&2 ;;
     403) echo "Denied by Cloud Armor: the Cloud NAT addresses are not in the allowlist." >&2 ;;
     000) echo "No response at all -- the name did not resolve or the connection failed." >&2
-         echo "Run 'task gateway-check' to test the same URL from outside." >&2 ;;
+         echo "Run 'task gateway:check' to test the same URL from outside." >&2 ;;
     *)   echo "Unexpected status; the load balancer or Coder itself may be unhealthy." >&2 ;;
   esac
 }

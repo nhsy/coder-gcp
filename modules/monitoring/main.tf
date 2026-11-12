@@ -106,8 +106,8 @@ locals {
       documentation = <<-EOT
         More than 5% of coderd API responses were 5xx over fifteen minutes.
 
-        If the load balancer is also implicated, `task gateway-check` proves
-        DNS, TLS and the Cloud Armor allowlist from outside; `task armor-check`
+        If the load balancer is also implicated, `task gateway:check` proves
+        DNS, TLS and the Cloud Armor allowlist from outside; `task armor:check`
         proves the NAT hairpin from inside the cluster.
       EOT
     }
