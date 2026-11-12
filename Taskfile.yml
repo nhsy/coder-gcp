@@ -405,8 +405,13 @@ tasks:
       # push dies with "your session has expired" after coder:init has already
       # run. Guarded and non-fatal because the Coder CLI is optional tooling:
       # a machine that only deploys has no session to drop and must still tear
-      # down.
-      - cmd: command -v coder >/dev/null 2>&1 && coder logout -y >/dev/null 2>&1 || true
+      # down. Only when the session is this deployment's: the CLI holds one
+      # session, and logging out of whatever else it points at would sign the
+      # operator out of an unrelated deployment.
+      - cmd: >-
+          command -v coder >/dev/null 2>&1 &&
+          coder whoami 2>/dev/null | grep -qF "running at https://{{.DOMAIN}}," &&
+          coder logout -y >/dev/null 2>&1 || true
         silent: true
       - task: gateway:teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
@@ -438,8 +443,13 @@ tasks:
       # push dies with "your session has expired" after coder:init has already
       # run. Guarded and non-fatal because the Coder CLI is optional tooling:
       # a machine that only deploys has no session to drop and must still tear
-      # down.
-      - cmd: command -v coder >/dev/null 2>&1 && coder logout -y >/dev/null 2>&1 || true
+      # down. Only when the session is this deployment's: the CLI holds one
+      # session, and logging out of whatever else it points at would sign the
+      # operator out of an unrelated deployment.
+      - cmd: >-
+          command -v coder >/dev/null 2>&1 &&
+          coder whoami 2>/dev/null | grep -qF "running at https://{{.DOMAIN}}," &&
+          coder logout -y >/dev/null 2>&1 || true
         silent: true
       - task: gateway:teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
@@ -696,12 +706,13 @@ tasks:
     desc: Ensure the CLI holds a valid session, minting one from Secret Manager if not
     cmd: ./scripts/coder-session.sh {{.PROJECT}} "https://{{.DOMAIN}}" "{{.ADMIN_EMAIL}}"
 
-  # Terraform writes the licence into Secret Manager write-only; this applies it
-  # through Coder's API, which is the only way coderd loads one. A no-op in
-  # community and when the licence is already applied.
+  # Reads coder_license from the tfvars and applies it through Coder's API, the
+  # only way coderd loads a licence -- neither Helm chart needs it. A no-op in
+  # community and when the licence is already applied, and it refuses to act
+  # when the CLI is signed in to some other deployment.
   coder:license:
-    desc: Apply the Premium licence from Secret Manager to the deployment (premium only)
-    cmd: ./scripts/coder-license.sh {{.PROJECT}} "{{.EDITION | default "community"}}"
+    desc: Apply the Premium licence from the tfvars to the deployment (premium only)
+    cmd: ./scripts/coder-license.sh {{.TFVARS}} "{{.EDITION | default "community"}}" "https://{{.DOMAIN}}"
 
   # Reads terraform output for the same reason coder:template:push:gce does --
   # the registry name carries the deployment's random suffix, and a template

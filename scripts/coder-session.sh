@@ -24,11 +24,21 @@ readonly EMAIL="${3:?usage: coder-session.sh <project> <url> <email>}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 
+# The CLI holds one session for one deployment. A working session for some
+# other deployment passes the probe below just as well, and every later step of
+# the bootstrap -- the licence, the template pushes -- would then land there.
+# So the session only counts if it is for this URL.
+current="$(coder whoami 2>/dev/null | sed -n 's/.*running at \([^ ,]*\).*/\1/p' || true)"
+
 # A session the CLI can actually use, rather than one that merely exists: this
 # is the call the template push makes, so it fails for the same reasons.
-if coder templates list >/dev/null 2>&1; then
+if [[ "${current%/}" == "${URL%/}" ]] && coder templates list >/dev/null 2>&1; then
   echo "Coder CLI already has a valid session for ${URL}. Nothing to do."
   exit 0
+fi
+
+if [[ -n "${current}" && "${current%/}" != "${URL%/}" ]]; then
+  echo "Coder CLI is signed in to ${current}, not ${URL}; replacing that session."
 fi
 
 echo "No valid Coder session. Minting one for ${EMAIL} at ${URL}..."

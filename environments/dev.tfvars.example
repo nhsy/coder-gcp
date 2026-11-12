@@ -19,8 +19,8 @@
 # Nothing here is secret. The Coder owner's password and the database password
 # are both generated into Secret Manager and never appear in a tfvars file. The
 # one exception is the premium licence below, which is why dev.tfvars is
-# gitignored and why coder_license is ephemeral: Terraform writes it to Secret
-# Manager write-only and never records it in state.
+# gitignored and why coder_license is ephemeral: Terraform only validates it and
+# never records it in state.
 ###
 
 # The three variables with no default. terraform will refuse to plan without
@@ -64,9 +64,6 @@ database_mode = "cloudsql"
 # terraform refuses to plan premium without coder_license.
 coder_edition = "community"
 
-# Premium only. The licence JWT, written into the coder-license secret
-# write-only and applied by task coder:license (part of task coder:bootstrap).
-# Terraform cannot diff a write-only value, so bump coder_license_version
-# whenever the licence changes, or the renewed one is never written.
-# coder_license         = "<licence JWT>"
-# coder_license_version = 1
+# Premium only. The licence JWT, applied by task coder:license (part of task
+# coder:bootstrap) through Coder's API. Edit it here to renew.
+# coder_license = "<licence JWT>"

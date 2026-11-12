@@ -71,7 +71,6 @@ variable "secret_ids" {
   default = [
     "coder-db-password",
     "coder-oidc-client-secret",
-    "coder-license",
     # Owner account bootstrap. The email and username are written from the
     # variables below; the password is generated out of band by
     # scripts/coder-admin-secrets.sh, so this module creates its shell only.
@@ -95,17 +94,4 @@ variable "premium" {
   description = "True when coder_edition is premium. Moves the workspace compute role and actAs from coderd to the external provisioners' own identity"
   type        = bool
   default     = false
-}
-
-variable "coder_license" {
-  description = "Coder Premium licence (JWT). Written to the coder-license secret write-only, in premium"
-  type        = string
-  ephemeral   = true
-  default     = null
-}
-
-variable "coder_license_version" {
-  description = "Bumped to write a renewed licence, since Terraform cannot diff a write-only value"
-  type        = number
-  default     = 1
 }

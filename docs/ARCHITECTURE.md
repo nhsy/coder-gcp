@@ -55,7 +55,7 @@ The split matters because the pools have genuinely different trust levels: contr
 
 The `coderd` Kubernetes service account is created by Terraform rather than the Helm chart, so the Workload Identity annotation and the IAM binding stay in one place. The chart key for this is `serviceAccount.disableCreate: true` — `create: false` looks plausible but is silently ignored, and the chart then renders its own `ServiceAccount` named `coder`, colliding with the Terraform-managed one and failing the release.
 
-Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` and `coder-license`. The OIDC version is populated out of band. In premium, Terraform writes the licence into `coder-license` with `secret_data_wo` from the ephemeral `coder_license` variable, so it never reaches state or a plan file; `task coder:license` then applies it through Coder's API.
+Secret Manager holds shells for `coder-db-password` and `coder-oidc-client-secret`; the OIDC version is populated out of band. The Premium licence has no secret: `coder_license` in the gitignored tfvars is an ephemeral variable Terraform only validates, and `task coder:license` reads it from there and applies it through Coder's API.
 
 ---
 

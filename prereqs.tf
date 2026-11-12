@@ -14,10 +14,6 @@ module "prereqs" {
   # coderd to the external provisioners' own identity.
   premium = local.premium
 
-  # Ephemeral, and written write-only: never in state or a plan file.
-  coder_license         = var.coder_license
-  coder_license_version = var.coder_license_version
-
   # Written into Secret Manager so the owner identity is recoverable without
   # the repository. task coder:init still reads these from the tfvars file.
   coder_admin_email    = var.coder_admin_email

@@ -245,10 +245,11 @@ resource "google_service_account_iam_member" "provisioner_act_as_workspace_vm" {
 
 ###
 # Secret shells. Most versions are populated out of band -- by
-# scripts/coder-admin-secrets.sh, or by hand for the OIDC entry. Three
-# exceptions are Terraform's: the owner email and username below, the licence
-# (write-only, premium only), and coder-db-password, written from the shared
-# credential in the root database.tf.
+# scripts/coder-admin-secrets.sh, or by hand for the OIDC entry. Two
+# exceptions are Terraform's: the owner email and username below, and
+# coder-db-password, written from the shared credential in the root database.tf.
+# The Premium licence has no secret: task coder:license reads it from the
+# tfvars and applies it through Coder's API, and nothing else consumes it.
 ###
 resource "google_secret_manager_secret" "default" {
   for_each = toset(var.secret_ids)
@@ -276,18 +277,4 @@ resource "google_secret_manager_secret_version" "coder_admin_email" {
 resource "google_secret_manager_secret_version" "coder_admin_username" {
   secret      = google_secret_manager_secret.default["coder-admin-username"].id
   secret_data = var.coder_admin_username
-}
-
-# The licence, premium only. Written write-only from an ephemeral variable, so
-# the JWT reaches Secret Manager without being recorded in state or a plan file
-# -- unlike coder-db-password, whose value is machine-generated and already in
-# state by construction. Gated on the edition rather than on the licence itself,
-# because an ephemeral value cannot decide count; the root's validation already
-# guarantees premium has one.
-resource "google_secret_manager_secret_version" "coder_license" {
-  count = var.premium ? 1 : 0
-
-  secret                 = google_secret_manager_secret.default["coder-license"].id
-  secret_data_wo         = var.coder_license
-  secret_data_wo_version = var.coder_license_version
 }

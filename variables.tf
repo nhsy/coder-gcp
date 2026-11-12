@@ -214,13 +214,17 @@ variable "coder_edition" {
 
 }
 
-# Ephemeral, and consumed only by a write-only argument: modules/prereqs writes
-# it into the coder-license secret with secret_data_wo, so the licence reaches
-# Secret Manager without ever being recorded in state or a plan file. Applying
-# it to Coder is task coder:license's job, through Coder's API -- coderd has no
-# environment variable or Helm value that loads a licence.
+# Declared for its validation alone: nothing in Terraform consumes the licence,
+# and as an ephemeral variable it is never recorded in state or a plan file.
+# task coder:license reads it straight from environments/dev.tfvars and applies
+# it through Coder's API -- coderd has no environment variable or Helm value
+# that loads a licence, so neither chart needs it.
+#
+# Unused by design, which tflint reports: a validation's reference to its own
+# variable does not count as a use.
+# tflint-ignore: terraform_unused_declarations
 variable "coder_license" {
-  description = "Coder Premium licence (JWT), set in the gitignored environments/dev.tfvars. Required when coder_edition is premium. Written to Secret Manager write-only, applied by task coder:license"
+  description = "Coder Premium licence (JWT), set in the gitignored environments/dev.tfvars. Required when coder_edition is premium. Applied by task coder:license, never by Terraform"
   type        = string
   ephemeral   = true
   default     = null
@@ -235,14 +239,6 @@ variable "coder_license" {
     condition     = var.coder_edition != "premium" || var.coder_license != null
     error_message = "coder_edition = \"premium\" needs coder_license set in environments/dev.tfvars."
   }
-}
-
-# A write-only value is never compared with what is stored, so Terraform cannot
-# see a renewed licence. Bump this alongside coder_license to write the new one.
-variable "coder_license_version" {
-  description = "Increment when coder_license changes. Terraform cannot diff a write-only value, so this is what triggers writing a new secret version"
-  type        = number
-  default     = 1
 }
 
 # The edition-to-replica pairing, as data rather than as a conditional -- the
