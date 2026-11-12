@@ -32,7 +32,7 @@ dns_domain = "coder.example.com"
 
 # Required, like the two above. The Taskfile reads region out of this file with
 # awk to pass to gcloud and to the workspace template pushes, so an omitted
-# region leaves task credentials, nodepool:stop/resize, gpu-quota and both GCE
+# region leaves task credentials, nodepool:stop/resize and both GCE
 # template pushes with an empty argument and no explanation. variables.tf
 # therefore gives it no default, so terraform refuses to plan rather than
 # letting the file be silently incomplete.

@@ -599,27 +599,6 @@ tasks:
     desc: Wait for the coderd pods to be Ready. Five minutes, then reports what is stuck
     cmd: ./scripts/pod-wait.sh {{.NAMESPACE}} app.kubernetes.io/name=coder
 
-  # GPU quota for the gce-gpu-96gb template. Reporting and requesting are two
-  # tasks because they are two different acts: one reads, the other files a
-  # request with Google that cannot be withdrawn -- Google does not support
-  # deleting a quota preference, so there is no undo and the prompt is real.
-  #
-  # Outside `task all` and outside the phase sequence, like the coder: tasks:
-  # nothing in the apply needs GPU quota, and only the gce-gpu-96gb template
-  # ever does.
-  gpu-quota:
-    desc: Show the GPU quota for gce-gpu-96gb, whether an increase can be requested, and any pending one
-    cmd: ./scripts/gpu-quota.sh {{.PROJECT}} {{.REGION}}
-
-  # The value is one GPU by default, which is what a single g4-standard-48
-  # carries. Pass a different count after `--`.
-  gpu-quota-request:
-    desc: "Request a GPU quota increase for gce-gpu-96gb. Usage: task gpu-quota-request -- 2"
-    prompt: This files a quota increase request with Google against {{.PROJECT}}. A quota preference cannot be deleted once created. Continue?
-    vars:
-      GPUS: '{{.CLI_ARGS | default "1"}}'
-    cmd: ./scripts/gpu-quota.sh {{.PROJECT}} {{.REGION}} --request {{.GPUS}} --email {{.ADMIN_EMAIL}}
-
   armor-check:
     desc: Prove the NAT hairpin path is allowlisted. Expect 200, not 403
     cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}"

@@ -41,7 +41,7 @@ terraform one, so `task destroy -- --yes` hands `--yes` to terraform and fails. 
 `task --yes destroy`. Without it a prompted task cancels outright when stdin is not a terminal
 rather than running unattended, which is what keeps them out of scripts by accident.
 
-Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task cloudsql-status`, `task pod-wait`, `task coder:admin-password`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`, `task gpu-quota`, `task gpu-quota-request`.
+Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `task status`, `task ui`, `task credentials`, `task gcp-auth`, `task coder:logs`, `task coder:events`, `task gateway-status`, `task cert-status`, `task cloudsql-status`, `task pod-wait`, `task coder:admin-password`, `task armor-check`, `task armor-wait`, `task gateway-check`, `task curl-check`, `task nodepool:stop|start|resize`.
 
 `task status` is the first thing to run against a deployment that is misbehaving. It composes the individual checks into one screen — delegation, certificate, Gateway objects, the database, the pods in both namespaces via `scripts/pod-health.sh`, and the public endpoint — and every section runs even when an earlier one fails, because the first failure is usually explained by a later line. It is a report, not a gate: it exits 0 regardless, so nothing can depend on it. `pod-health.sh` is the one part that judges rather than lists, and it treats Running-but-not-all-containers-ready as unhealthy — the case the `STATUS` column reads as fine.
 
@@ -172,7 +172,7 @@ What `destroy:lite` does *not* keep is the Coder database, its users, every work
 
 Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. Expected, not a fault — and `task tf:apply` on the untargeted graph is how you check: a clean no-op there confirms the phases produced the same state the full graph would.
 
-Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task apply` has run. **The operational tasks therefore take the project, region and domain from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone — and before any apply at all, which `terraform output` cannot do since it needs state. Scripts under `scripts/` take them as arguments for the same reason. Those three are exactly the variables with no default, so terraform refuses to plan on a tfvars the Taskfile could not read: an omitted `region` used to leave `task credentials`, `nodepool:stop|resize`, `gpu-quota` and both GCE template pushes passing an empty argument to `gcloud` while terraform planned perfectly well.
+Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task tf:apply` has run. **The operational tasks therefore take the project, region and domain from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone — and before any apply at all, which `terraform output` cannot do since it needs state. Scripts under `scripts/` take them as arguments for the same reason. Those three are exactly the variables with no default, so terraform refuses to plan on a tfvars the Taskfile could not read: an omitted `region` used to leave `task credentials`, `nodepool:stop|resize` and both GCE template pushes passing an empty argument to `gcloud` while terraform planned perfectly well.
 
 ## Architecture
 
@@ -426,10 +426,6 @@ instance is an apply-time error here. `instance_termination_action = "STOP"` is 
 rather than being deleted, so the boot disk persists and the workspace restarts, which is the shape
 `desired_status` already models. The trade is that a workspace can vanish mid-session, which is why
 the README frames these as ephemeral demo machines.
-
-`task gpu-quota` and `task gpu-quota-request` remain, for the standard quota — needed only if a
-deployment ever wants guaranteed rather than preemptible capacity. `gpu-quota-request` keeps its
-prompt because a quota preference cannot be deleted once created.
 
 #### The pod path
 

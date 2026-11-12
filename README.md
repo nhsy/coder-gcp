@@ -145,8 +145,7 @@ Blackwell with 96 GB of VRAM — and it is a **demo machine, not somewhere to ke
   pull is 19 GB and runs in the background, so the workspace is usable well before it finishes.
 
 Spot is also what makes the template work at all on a fresh project: standard GPU capacity needs a
-quota increase, Spot does not. `task gpu-quota` and `task gpu-quota-request` are there if you ever
-want guaranteed capacity instead. See [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for how
+quota increase, Spot does not. See [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for how
 the instance is built and why.
 
 ### The database
