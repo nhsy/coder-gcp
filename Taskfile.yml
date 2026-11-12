@@ -405,8 +405,7 @@ tasks:
       - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -auto-approve {{.CLI_ARGS}}
 
   # Everything except prereqs. The last command targets module.network rather
@@ -439,8 +438,7 @@ tasks:
       - task: gateway-teardown
       - terraform destroy -var-file={{.TFVARS}} -target=module.monitoring -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s -auto-approve {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -auto-approve {{.CLI_ARGS}}
-      - terraform destroy -var-file={{.TFVARS}} -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
+      - terraform destroy -var-file={{.TFVARS}} -target=module.gke -target=module.cloudsql -auto-approve {{.CLI_ARGS}}
       - terraform destroy -var-file={{.TFVARS}} -target=module.network -auto-approve {{.CLI_ARGS}}
 
   ###
