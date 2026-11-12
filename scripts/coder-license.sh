@@ -98,11 +98,19 @@ else
   echo "Licence applied."
 fi
 
-# Connected daemons against the replicas that should be connected. The list
-# omits offline daemons by default, so stale entries from replaced pods do not
-# count towards the total.
+# Connected daemons against the replicas that should be connected, counting
+# only daemons that belong to a running provisioner pod. A daemon is named
+# after its pod, and one whose pod has gone -- evicted when the autoscaler
+# consolidates nodes, or replaced by a restart -- stays in coderd's list until
+# it is marked offline, which would otherwise inflate the count (it once read
+# "4 of 3") and could hide a pod that has not connected.
 connected() {
-  coder provisioner list -o json 2>/dev/null | jq 'length' 2>/dev/null || echo 0
+  local pods
+  pods="$(kubectl -n "${NAMESPACE}" get pods -l app.kubernetes.io/name="${DEPLOYMENT}" \
+    --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)"
+  coder provisioner list -o json 2>/dev/null |
+    jq --arg pods "${pods}" '($pods | split(" ")) as $p | [.[] | select(.name as $n | $p | index($n))] | length' \
+      2>/dev/null || echo 0
 }
 
 if ! want="$(kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" \
