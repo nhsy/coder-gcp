@@ -3,25 +3,27 @@
 version: '3'
 
 vars:
+  # Every value below is read from this file, so `task <name> TFVARS=<file>`
+  # moves terraform and every gcloud, kubectl and coder task together.
   TFVARS: environments/dev.tfvars
   PROJECT:
-    sh: awk -F'"' '/^project/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^project/ {print $2}' {{.TFVARS}}
   REGION:
-    sh: awk -F'"' '/^region/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^region/ {print $2}' {{.TFVARS}}
   DOMAIN:
-    sh: awk -F'"' '/^dns_domain/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^dns_domain/ {print $2}' {{.TFVARS}}
   # Empty on an in-cluster deployment, where database_mode is left unset rather
   # than written out -- cloudsql-status.sh defaults it to match var.database_mode.
   DATABASE_MODE:
-    sh: awk -F'"' '/^database_mode/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^database_mode/ {print $2}' {{.TFVARS}}
   ADMIN_EMAIL:
-    sh: awk -F'"' '/^coder_admin_email/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^coder_admin_email/ {print $2}' {{.TFVARS}}
   ADMIN_USERNAME:
-    sh: awk -F'"' '/^coder_admin_username/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^coder_admin_username/ {print $2}' {{.TFVARS}}
   # Empty when coder_edition is left unset, which is community -- the default
   # in variables.tf. coder-license.sh treats anything but premium as community.
   EDITION:
-    sh: awk -F'"' '/^coder_edition/ {print $2}' environments/dev.tfvars
+    sh: awk -F'"' '/^coder_edition/ {print $2}' {{.TFVARS}}
   TEMPLATE_DIR: coder-templates/kubernetes
   TEMPLATE_NAME: kubernetes
 
