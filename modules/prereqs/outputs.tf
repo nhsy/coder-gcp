@@ -22,6 +22,11 @@ output "coderd_service_account_email" {
   value = google_service_account.coderd.email
 }
 
+# Null in community, where builds run inside coderd under coderd's identity.
+output "provisioner_service_account_email" {
+  value = try(google_service_account.provisioner[0].email, null)
+}
+
 output "artifact_registry_url" {
   value = "${google_artifact_registry_repository.default.location}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.default.repository_id}"
 }

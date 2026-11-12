@@ -80,11 +80,18 @@ locals {
   # the same zone on every plan, which is what a pinned pool needs.
   default_zone = data.google_compute_zones.available.names[0]
 
+  # Premium runs builds on external provisioner pods rather than inside coderd,
+  # so it adds their dedicated pool and takes coderd's in-process count to zero.
+  # Community renders neither, and keeps the three in-process daemons it has
+  # always had.
+  premium                        = var.coder_edition == "premium"
+  provisioner_daemons_in_process = local.premium ? 0 : 3
+
   # single_zone pins a pool to one zone instead of spreading it across the
   # region. min_count and max_count are per zone, so an autoscaling pool that
   # spans three of them has three times the floor its numbers suggest.
   node_pools = {
-    for name, pool in var.node_pools :
+    for name, pool in merge(var.node_pools, local.premium ? var.provisioner_node_pool : {}) :
     name => pool.single_zone ? merge(pool, { node_locations = [local.default_zone] }) : pool
   }
 

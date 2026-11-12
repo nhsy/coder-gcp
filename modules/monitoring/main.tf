@@ -149,7 +149,10 @@ resource "google_monitoring_notification_channel" "email" {
 }
 
 resource "google_monitoring_alert_policy" "default" {
-  for_each = var.create ? local.alert_policies : {}
+  for_each = var.create ? {
+    for k, v in local.alert_policies : k => v
+    if !(var.premium && k == "coderd_no_provisioners")
+  } : {}
 
   project      = var.project
   display_name = "${each.value.display_name} (${var.unique_id})"

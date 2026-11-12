@@ -211,6 +211,38 @@ variable "coder_edition" {
     condition     = contains(["community", "premium"], var.coder_edition)
     error_message = "coder_edition must be \"community\" or \"premium\"."
   }
+
+}
+
+# Ephemeral, and consumed only by a write-only argument: modules/prereqs writes
+# it into the coder-license secret with secret_data_wo, so the licence reaches
+# Secret Manager without ever being recorded in state or a plan file. Applying
+# it to Coder is task coder:license's job, through Coder's API -- coderd has no
+# environment variable or Helm value that loads a licence.
+variable "coder_license" {
+  description = "Coder Premium licence (JWT), set in the gitignored environments/dev.tfvars. Required when coder_edition is premium. Written to Secret Manager write-only, applied by task coder:license"
+  type        = string
+  ephemeral   = true
+  default     = null
+
+  # Premium moves every build to external provisioners and sets coderd's
+  # in-process count to zero, so an unlicensed premium deployment queues every
+  # build forever. Fail at plan instead, naming the input that is missing.
+  #
+  # On this variable rather than on coder_edition: a validation that reads an
+  # ephemeral value is only honoured on the ephemeral variable itself.
+  validation {
+    condition     = var.coder_edition != "premium" || var.coder_license != null
+    error_message = "coder_edition = \"premium\" needs coder_license set in environments/dev.tfvars."
+  }
+}
+
+# A write-only value is never compared with what is stored, so Terraform cannot
+# see a renewed licence. Bump this alongside coder_license to write the new one.
+variable "coder_license_version" {
+  description = "Increment when coder_license changes. Terraform cannot diff a write-only value, so this is what triggers writing a new secret version"
+  type        = number
+  default     = 1
 }
 
 # The edition-to-replica pairing, as data rather than as a conditional -- the
@@ -238,6 +270,81 @@ variable "coder_replicas" {
   description = "Override for the coderd replica count. Leave null to take the value coder_replicas_by_edition holds for the selected coder_edition, which is the intended path"
   type        = number
   default     = null
+}
+
+# Premium only. Merged into node_pools by local.node_pools in main.tf, so the
+# pool gets its own node service account the same way every other pool does and
+# community renders exactly the pools it always has. Same object type as
+# node_pools so the two maps merge.
+variable "provisioner_node_pool" {
+  description = "The dedicated pool external provisioners run on in premium. Tainted so nothing else lands there, and selected by the coder.com/pool label"
+  type = map(object({
+    machine_type   = string
+    node_count     = optional(number)
+    min_count      = optional(number)
+    max_count      = optional(number)
+    disk_size_gb   = optional(number, 50)
+    disk_type      = optional(string, "pd-balanced")
+    node_locations = optional(list(string))
+    single_zone    = optional(bool, false)
+    max_pods       = optional(number, 32)
+    spot           = optional(bool, false)
+    labels         = optional(map(string), {})
+    taints = optional(list(object({
+      key    = string
+      value  = string
+      effect = string
+    })), [])
+  }))
+
+  default = {
+    provisioner = {
+      # Two 1000m / 1Gi provisioner pods share a node; three replicas hold two.
+      machine_type = "e2-standard-4"
+
+      # Per zone, as everywhere else. min_count = 0 is a floor rather than an
+      # idle state: the provisioner Deployment runs continuously, polling for
+      # jobs, so its pods keep their nodes up whenever the release exists.
+      min_count = 0
+      max_count = 1
+
+      # Coder's sizing guidance notes provisioners benefit from SSDs: every
+      # build runs terraform init and writes provider plugins to local disk.
+      disk_type = "pd-ssd"
+
+      labels = { "coder.com/pool" = "provisioner" }
+      taints = [{ key = "workload", value = "provisioner", effect = "NO_SCHEDULE" }]
+    }
+  }
+}
+
+variable "provisioner_replicas" {
+  description = "External provisioner pods in premium. Each runs one build at a time, so this is the number of concurrent builds"
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.provisioner_replicas >= 1
+    error_message = "provisioner_replicas must be at least 1, or every premium build queues."
+  }
+}
+
+variable "provisioner_resources" {
+  description = "CPU and memory for each external provisioner pod. Same shape as coder_resources; memory is one value because request must equal limit for it"
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+
+  # The reference architecture's figure. Unlike coderd, a provisioner pod runs
+  # exactly one terraform process at a time, so there is no burst to reserve
+  # headroom for. 1Gi is a floor: a template with heavy providers can need more.
+  default = {
+    cpu_request = "1000m"
+    cpu_limit   = "1000m"
+    memory      = "1Gi"
+  }
 }
 
 variable "coder_resources" {

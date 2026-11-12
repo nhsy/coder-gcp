@@ -1,0 +1,67 @@
+coder:
+  replicaCount: ${replicas}
+
+  serviceAccount:
+    # Created by the chart, not Terraform: the chart renders its workspace RBAC
+    # only when it owns the account. Workload Identity needs nothing more than
+    # this annotation and the binding in provisioner.tf.
+    name: ${service_account_name}
+    annotations:
+      iam.gke.io/gcp-service-account: ${gcp_service_account}
+    workspacePerms: true
+    enableDeployments: true
+    # Workspaces live in their own namespace. workspacePerms alone grants RBAC
+    # in the release namespace only, so the kubernetes template would fail
+    # Forbidden without this.
+    workspaceNamespaces:
+      - name: ${workspace_namespace}
+
+  # The coder namespace enforces the restricted Pod Security Standard. The
+  # chart's defaults cover runAsNonRoot and seccomp but not capabilities, so
+  # without this the ReplicaSet is rejected at admission -- exactly as coderd's
+  # was. The chart merges these keys into the container securityContext.
+  securityContext:
+    capabilities:
+      drop: ["ALL"]
+
+  # One terraform process per pod, so no burst to reserve for: request equals
+  # limit for CPU as well as memory.
+  resources:
+    requests:
+      cpu: "${cpu_request}"
+      memory: "${memory}"
+    limits:
+      cpu: "${cpu_limit}"
+      memory: "${memory}"
+
+  # The dedicated pool is the separation from coderd: the label selects it and
+  # the taint keeps everything else off it.
+  nodeSelector:
+    coder.com/pool: provisioner
+
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: provisioner
+      effect: NoSchedule
+
+  # Preferred only. The cluster autoscaler ignores preferred rules, so this
+  # spreads pods across nodes that already exist but adds none for the purpose.
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values: ["coder-provisioner"]
+            topologyKey: topology.kubernetes.io/zone
+
+  env:
+    - name: CODER_URL
+      value: "${coder_internal_url}"
+
+provisionerDaemon:
+  pskSecretName: ${psk_secret_name}

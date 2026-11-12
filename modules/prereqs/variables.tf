@@ -90,3 +90,22 @@ variable "coder_admin_username" {
   description = "Username of the initial Coder owner account"
   type        = string
 }
+
+variable "premium" {
+  description = "True when coder_edition is premium. Moves the workspace compute role and actAs from coderd to the external provisioners' own identity"
+  type        = bool
+  default     = false
+}
+
+variable "coder_license" {
+  description = "Coder Premium licence (JWT). Written to the coder-license secret write-only, in premium"
+  type        = string
+  ephemeral   = true
+  default     = null
+}
+
+variable "coder_license_version" {
+  description = "Bumped to write a renewed licence, since Terraform cannot diff a write-only value"
+  type        = number
+  default     = 1
+}

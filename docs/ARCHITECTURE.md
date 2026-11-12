@@ -19,7 +19,7 @@ Generated from [`architecture.dot`](architecture.dot) — see the [README](../RE
 | Component | Runs as | Notes |
 |---|---|---|
 | `coderd` | Deployment, 1 replica | Dashboard, REST API, websocket relay, agent coordination. The only component that talks to the database. Filesystem is ephemeral. |
-| `provisionerd` | In-process inside `coderd` | `CODER_PROVISIONER_DAEMONS=3`. External provisioners are a Premium feature and are not deployed. |
+| `provisionerd` | In-process inside `coderd` (community); `coder-provisioner` Deployment (premium) | Community: `CODER_PROVISIONER_DAEMONS=3`. Premium: `0` in-process, and `provisioner_replicas` (default 3) external pods on the tainted `provisioner` pool, authenticated by a Terraform-generated PSK. See [Scheduling](#scheduling). |
 | Workspace agent | Process inside each workspace pod | Dials out to `coderd`; workspaces need no inbound ports. |
 | Workspace (pod) | Deployment + PVC | Created by the Terraform template in `coder-templates/kubernetes`. |
 | Workspace (VM) | GCE instance + boot disk | Created by `coder-templates/gce`. Off-cluster, so unaffected by node pool scaling. |
@@ -55,7 +55,7 @@ The split matters because the pools have genuinely different trust levels: contr
 
 The `coderd` Kubernetes service account is created by Terraform rather than the Helm chart, so the Workload Identity annotation and the IAM binding stay in one place. The chart key for this is `serviceAccount.disableCreate: true` — `create: false` looks plausible but is silently ignored, and the chart then renders its own `ServiceAccount` named `coder`, colliding with the Terraform-managed one and failing the release.
 
-Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` and `coder-license`. Versions are populated out of band.
+Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` and `coder-license`. The OIDC version is populated out of band. In premium, Terraform writes the licence into `coder-license` with `secret_data_wo` from the ephemeral `coder_license` variable, so it never reaches state or a plan file; `task coder:license` then applies it through Coder's API.
 
 ---
 
@@ -161,12 +161,13 @@ A newly created zone is authoritative for nothing until its nameservers are regi
 
 ### Node pools
 
-Both pools come from one `google_container_node_pool` resource driven by `for_each = var.node_pools`, whose `default` in `variables.tf` carries the lab's two pools. Changing a machine type, or adding a provisioner or GPU pool, is a variable change with no resource code touched — either by editing that default or by overriding the whole map in a tfvars, since a `map(object)` has no partial override.
+Every pool comes from one `google_container_node_pool` resource driven by `for_each` over `local.node_pools`: `var.node_pools`, whose `default` in `variables.tf` carries the lab's two pools, plus `var.provisioner_node_pool` in premium. Changing a machine type, or adding a provisioner or GPU pool, is a variable change with no resource code touched — either by editing that default or by overriding the whole map in a tfvars, since a `map(object)` has no partial override.
 
 | Pool | Machine | Nodes | Taint / label |
 |---|---|---|---|
 | `control` | `e2-standard-4` | static, 1 per zone (3 total) | **no taint** · `coder.com/pool=control` |
 | `workspaces` | `e2-standard-4` | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace` |
+| `provisioner` (premium only) | `e2-standard-4`, `pd-ssd` | autoscale 0 to 1 per zone | `workload=provisioner:NoSchedule` · `coder.com/pool=provisioner` |
 
 Two constraints are enforced by variable validation, because the provider-level errors are opaque:
 
@@ -199,11 +200,13 @@ Per-zone pools earn their keep when machine type availability varies by zone —
 
 ### Scheduling
 
-`coderd` carries the control nodeSelector and toleration, with required pod anti-affinity across `topology.kubernetes.io/zone`. It runs as a **single replica**, which makes it the second single point of failure in the deployment alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
+`coderd` carries the control nodeSelector and toleration, with required pod anti-affinity across `topology.kubernetes.io/zone`. In community it runs as a **single replica**, which makes it the second single point of failure in the deployment alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
 
-That is a licensing constraint rather than a sizing one. More than one `coderd` requires the replicas to coordinate — shared agent connections and a single leader for background work — and that coordination is a Premium feature, absent from the AGPL build deployed here (`coder licenses` is not even a subcommand of this binary). Extra replicas without it are not high availability.
+That is a licensing constraint rather than a sizing one. More than one `coderd` requires the replicas to coordinate — shared agent connections and a single leader for background work — and that coordination is a Premium feature. The binary is the same in both editions; the licence is what unlocks it, applied by `task coder:license` in premium. Extra replicas without one are not high availability.
 
 Coder's own floor is three: the [validated architectures](https://coder.com/docs/admin/infrastructure/validated-architectures) hold `coderd` at 3 replicas from the smallest tier through 2,000 users, rising to 4 at 3,000. The count is therefore not set directly — `var.coder_edition` (`community` | `premium`, validated to reject anything else) selects it, and `local.coder_replicas` in `main.tf` resolves the pairing: one replica for community, three for premium. Buying a licence is one line of tfvars, overriding the `community` default in `variables.tf`. `var.coder_replicas` remains as an override for what the edition cannot anticipate — a licensed deployment past 2,000 users, or a lab wanting a second replica to watch a rolling update — and is null by default. The anti-affinity rule is deliberately left in place so that raising the count puts one replica per zone without further change. Per-replica sizing is separately scaled down — a 500m request against the reference architecture's 2000m — because three replicas at the reference figures would not fit the lab's control pool.
+
+**In premium, builds leave `coderd` entirely.** `CODER_PROVISIONER_DAEMONS` drops to `0` and the `coder-provisioner` chart runs `provisioner_replicas` pods on the `provisioner` pool, so terraform's CPU bursts never land beside `coderd` or the database. The pool is the separation: the `coder.com/pool=provisioner` nodeSelector places the pods and the `workload=provisioner` taint keeps everything else off, so there is no anti-affinity rule against `coderd`. A *preferred* zone spread is the only affinity, and the autoscaler adds no node for it. Each pod runs one build at `1000m` / `1Gi`, so concurrency is the replica count; two pods share an `e2-standard-4`. `min_count = 0` is a floor rather than an idle state — the Deployment runs continuously, so its nodes stay up while the release exists. The pods reach `coderd` on the in-cluster Service, off the NAT hairpin and Cloud Armor. The release sets `wait = false`: the licence is applied after the apply, and an unlicensed provisioner cannot register.
 
 There is deliberately **no PodDisruptionBudget**: chart 2.38.7 exposes no value for one, and the `coder.podDisruptionBudget` key that looks like it should work is silently ignored. Adding real protection means a separate `kubernetes_pod_disruption_budget_v1` resource, which is not currently declared.
 
@@ -321,16 +324,18 @@ Three details of that template are load-bearing rather than stylistic:
 
 The GCE template turns on capability the cluster cannot offer, and costs more attention for it:
 
-- **The provisioner's identity is `coderd` itself.** `coderd` runs provisioners in-process, so the
-  template's `google` provider authenticates through the Workload Identity binding in
-  `modules/k8s/main.tf`. There is no template-specific credential and no key.
+- **The provisioner's identity is whichever pod runs it.** In community `coderd` runs provisioners
+  in-process, so the template's `google` provider authenticates as `coderd` through the Workload
+  Identity binding in `modules/k8s/main.tf`. In premium it is `provisioner-<id>`, bound to the
+  chart's `coder-provisioner` service account in `modules/k8s/provisioner.tf`, and `coderd` holds
+  neither the compute role nor actAs. There is no template-specific credential and no key.
 - **A custom role, not `roles/compute.instanceAdmin.v1`.** `coderWorkspaceCompute_<id>` in
   `modules/prereqs` grants instance and disk verbs only. The predefined role is project-wide and would
   let `coderd` stop or delete the GKE nodes the control plane runs on.
 - **Instances carry `workspace-vm-<id>`, which holds no roles.** It exists so the metadata server will
   mint an instance identity token, letting the agent use `auth = "google-instance-identity"` instead of
   a token in instance metadata that anyone with `compute.instances.get` could read. Attaching it needs
-  `roles/iam.serviceAccountUser` for `coderd` — attaching a service account is itself privileged.
+  `roles/iam.serviceAccountUser` for the provisioner's identity — attaching a service account is itself privileged.
 - **No external IP.** Google API calls go over Private Google Access; the agent's own registration
   hairpins out through Cloud NAT and back past Cloud Armor, exactly as pod workspaces do.
 - **A stop leaves the instance in place.** `desired_status` flips to `TERMINATED` rather than the
@@ -529,7 +534,7 @@ Three of those are waits rather than applies, because an apply returns as soon a
 
 ### Owner bootstrap
 
-The deployment starts with no users, and a template push needs a session, so `task coder:bootstrap` follows the apply: generate the owner password into Secret Manager, create the owner with it, mirror the workspace image into Artifact Registry, push the template. Every step is re-runnable. It sits outside `task all` because it depends on DNS, TLS and a healthy load balancer, none of which the apply waits for.
+The deployment starts with no users, and a template push needs a session, so `task coder:bootstrap` follows the apply: generate the owner password into Secret Manager, create the owner with it, ensure a session, apply the licence (premium only), mirror the workspace image into Artifact Registry, push the templates. Every step is re-runnable. It sits outside `task all` because it depends on DNS, TLS and a healthy load balancer, none of which the apply waits for.
 
 ### Health report
 
@@ -591,9 +596,9 @@ This and the environment checks in `task deps` are the whole of `task setup`. It
 |---|---|---|
 | Cloud SQL, regional HA, private IP | Private-IP Cloud SQL at lab sizing (`ZONAL`, no PITR); `database_mode = "in-cluster"` falls back to PostgreSQL via Helm | Only the HA sizing diverges — `REGIONAL` with PITR is a tfvars edit. The in-cluster mode is retained as a no-cost path, not as the default |
 | `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
-| 3 node pools incl. provisioner, optional GPU | 2 pools | External provisioners need a Premium licence |
+| 3 node pools incl. provisioner, optional GPU | 2 pools in community; premium adds the `provisioner` pool | External provisioners need a Premium licence |
 | `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a variable change |
-| `coderd` 3 x (2 vCPU, 8 GB) | 1 x (500m, 2Gi) | Fits the lab machine type |
+| `coderd` 4 x (4 vCPU, 12 GB) at 3,000 users ([sizing](https://coder.com/docs/install/plan/sizing/3k-users/)) | 1 (community) or 3 (premium) x 500m request / 2000m limit / 4Gi | Fits the lab machine type |
 | GKE Ingress + `BackendConfig` | Gateway API + `GCPBackendPolicy` | Modern path; carries the same timeout and Cloud Armor settings |
 | Pre-existing DNS zone | Zone created by this stack | Self-contained; adds the NS delegation gate |
 | OIDC SSO from day one | Built-in password auth | Deferred; Secret Manager shell already provisioned |

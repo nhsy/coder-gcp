@@ -31,3 +31,11 @@ variable "notification_enabled" {
   type    = bool
   default = true
 }
+
+# coderd_no_provisioners counts coderd's in-process daemons, which premium sets
+# to zero, so it would fire permanently there. Premium leaves it out until the
+# external-daemon series has been checked on a live deployment.
+variable "premium" {
+  type    = bool
+  default = false
+}

@@ -17,4 +17,9 @@ module "monitoring" {
   project     = var.project
   unique_id   = module.prereqs.unique_id
   alert_email = var.coder_admin_email
+
+  # The no-provisioners alert counts coderd's in-process daemons, which premium
+  # sets to zero, so it would fire permanently there. It is left out in premium
+  # until the external-daemon series has been checked on a live deployment.
+  premium = local.premium
 }

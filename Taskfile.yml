@@ -18,6 +18,10 @@ vars:
     sh: awk -F'"' '/^coder_admin_email/ {print $2}' environments/dev.tfvars
   ADMIN_USERNAME:
     sh: awk -F'"' '/^coder_admin_username/ {print $2}' environments/dev.tfvars
+  # Empty when coder_edition is left unset, which is community -- the default
+  # in variables.tf. coder-license.sh treats anything but premium as community.
+  EDITION:
+    sh: awk -F'"' '/^coder_edition/ {print $2}' environments/dev.tfvars
   TEMPLATE_DIR: coder-templates/kubernetes
   TEMPLATE_NAME: kubernetes
 
@@ -692,6 +696,13 @@ tasks:
     desc: Ensure the CLI holds a valid session, minting one from Secret Manager if not
     cmd: ./scripts/coder-session.sh {{.PROJECT}} "https://{{.DOMAIN}}" "{{.ADMIN_EMAIL}}"
 
+  # Terraform writes the licence into Secret Manager write-only; this applies it
+  # through Coder's API, which is the only way coderd loads one. A no-op in
+  # community and when the licence is already applied.
+  coder:license:
+    desc: Apply the Premium licence from Secret Manager to the deployment (premium only)
+    cmd: ./scripts/coder-license.sh {{.PROJECT}} "{{.EDITION | default "community"}}"
+
   # Reads terraform output for the same reason coder:template:push:gce does --
   # the registry name carries the deployment's random suffix, and a template
   # push necessarily happens after the stack is up.
@@ -827,6 +838,10 @@ tasks:
       # pushes, because they are the first steps that need a session. coder:init
       # leaves one only on the run that creates the account.
       - task: coder:session
+      # After the session, because it calls the API, and before the pushes: in
+      # premium a push's server-side plan runs on an external provisioner, and an
+      # unlicensed one cannot register. A no-op in community.
+      - task: coder:license
       - task: workspace-image:mirror
       # --yes, because this chain has to run unattended and the push asks
       # `Upload "<dir>"? (yes/no)` otherwise -- which does not hang on a

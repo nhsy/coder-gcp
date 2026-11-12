@@ -24,6 +24,15 @@ module "k8s" {
   postgres_resources     = var.postgres_resources
   coderd_service_account = module.prereqs.coderd_service_account_email
 
+  # External provisioners, premium only. In community the release, its PSK and
+  # its identity binding are not rendered, and coderd keeps its in-process
+  # daemons.
+  premium                     = local.premium
+  coder_provisioner_daemons   = local.provisioner_daemons_in_process
+  provisioner_replicas        = var.provisioner_replicas
+  provisioner_resources       = var.provisioner_resources
+  provisioner_service_account = module.prereqs.provisioner_service_account_email
+
   postgres_chart_version = var.postgres_chart_version
   postgres_storage_size  = var.postgres_storage_size
 

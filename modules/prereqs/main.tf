@@ -151,10 +151,48 @@ resource "google_project_iam_custom_role" "workspace_compute" {
   depends_on = [google_project_service.default]
 }
 
+# Community only. In premium the provisioner -- and so the template's google
+# provider -- runs in its own pod under its own identity, below, and coderd no
+# longer needs to create instances at all.
 resource "google_project_iam_member" "coderd_workspace_compute" {
+  count = var.premium ? 0 : 1
+
   project = var.project
   role    = google_project_iam_custom_role.workspace_compute.id
   member  = "serviceAccount:${google_service_account.coderd.email}"
+}
+
+moved {
+  from = google_project_iam_member.coderd_workspace_compute
+  to   = google_project_iam_member.coderd_workspace_compute[0]
+}
+
+###
+# External provisioner identity, premium only.
+#
+# Bound by modules/k8s via Workload Identity to the coder-provisioner Kubernetes
+# service account the provisioner chart creates. It takes over exactly what
+# coderd holds in community -- the workspace compute role and actAs on the
+# workspace VM account -- so the gce templates build unchanged, and coderd keeps
+# neither: least privilege, since only the provisioner creates instances.
+###
+resource "google_service_account" "provisioner" {
+  count = var.premium ? 1 : 0
+
+  project      = var.project
+  account_id   = "provisioner-${random_string.suffix.result}"
+  display_name = "Coder External Provisioner Service Account"
+  description  = "Workload Identity target for the coder-provisioner deployment"
+
+  depends_on = [google_project_service.default]
+}
+
+resource "google_project_iam_member" "provisioner_workspace_compute" {
+  count = var.premium ? 1 : 0
+
+  project = var.project
+  role    = google_project_iam_custom_role.workspace_compute.id
+  member  = "serviceAccount:${google_service_account.provisioner[0].email}"
 }
 
 # Identity attached to workspace VMs. It holds no project roles at all, and is
@@ -181,17 +219,36 @@ resource "google_service_account" "workspace_vm" {
 # Attaching a service account to an instance is itself a privileged act:
 # without actAs on the target account, the instance create fails even with the
 # compute permissions above.
+#
+# Held by whichever identity runs the provisioner: coderd in community, the
+# external provisioner in premium.
 resource "google_service_account_iam_member" "coderd_act_as_workspace_vm" {
+  count = var.premium ? 0 : 1
+
   service_account_id = google_service_account.workspace_vm.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.coderd.email}"
 }
 
+moved {
+  from = google_service_account_iam_member.coderd_act_as_workspace_vm
+  to   = google_service_account_iam_member.coderd_act_as_workspace_vm[0]
+}
+
+resource "google_service_account_iam_member" "provisioner_act_as_workspace_vm" {
+  count = var.premium ? 1 : 0
+
+  service_account_id = google_service_account.workspace_vm.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.provisioner[0].email}"
+}
+
 ###
 # Secret shells. Most versions are populated out of band -- by
-# scripts/coder-admin-secrets.sh, or by hand for the licence and OIDC entries.
-# Two exceptions are Terraform's: the owner email and username below, and
-# coder-db-password, written from the shared credential in the root database.tf.
+# scripts/coder-admin-secrets.sh, or by hand for the OIDC entry. Three
+# exceptions are Terraform's: the owner email and username below, the licence
+# (write-only, premium only), and coder-db-password, written from the shared
+# credential in the root database.tf.
 ###
 resource "google_secret_manager_secret" "default" {
   for_each = toset(var.secret_ids)
@@ -219,4 +276,18 @@ resource "google_secret_manager_secret_version" "coder_admin_email" {
 resource "google_secret_manager_secret_version" "coder_admin_username" {
   secret      = google_secret_manager_secret.default["coder-admin-username"].id
   secret_data = var.coder_admin_username
+}
+
+# The licence, premium only. Written write-only from an ephemeral variable, so
+# the JWT reaches Secret Manager without being recorded in state or a plan file
+# -- unlike coder-db-password, whose value is machine-generated and already in
+# state by construction. Gated on the edition rather than on the licence itself,
+# because an ephemeral value cannot decide count; the root's validation already
+# guarantees premium has one.
+resource "google_secret_manager_secret_version" "coder_license" {
+  count = var.premium ? 1 : 0
+
+  secret                 = google_secret_manager_secret.default["coder-license"].id
+  secret_data_wo         = var.coder_license
+  secret_data_wo_version = var.coder_license_version
 }

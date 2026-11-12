@@ -33,3 +33,15 @@ description = "Scratch directory for command output"
 paths = [
   '''(^|/)\.tmp/''',
 ]
+
+# The Coder Premium licence is a JWT that coder_license reads from the
+# gitignored environments/dev.tfvars, so `gitleaks dir` reports it on every
+# `task lint` of a premium deployment. Scoped to the jwt rule alone: any other
+# secret pasted into that file is still reported, and the file cannot be staged
+# without -f.
+[[allowlists]]
+description = "Coder licence JWT in the gitignored tfvars"
+targetRules = ["jwt"]
+paths = [
+  '''(^|/)environments/dev\.tfvars$''',
+]

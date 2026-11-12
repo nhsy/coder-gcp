@@ -196,3 +196,49 @@ variable "cloudsql_proxy_image" {
     error_message = "cloudsql_proxy_image must carry an explicit, non-latest tag."
   }
 }
+
+###
+# External provisioners (premium). In community none of these are read: the
+# release, its PSK and its identity binding all count to zero.
+###
+variable "premium" {
+  description = "True when coder_edition is premium: run builds on external provisioner pods instead of inside coderd"
+  type        = bool
+  default     = false
+}
+
+variable "coder_provisioner_daemons" {
+  description = "In-process provisioner daemons per coderd replica. Zero in premium, where the external provisioners take every build"
+  type        = number
+  default     = 3
+}
+
+variable "provisioner_replicas" {
+  type    = number
+  default = 3
+}
+
+variable "provisioner_resources" {
+  type = object({
+    cpu_request = string
+    cpu_limit   = string
+    memory      = string
+  })
+  default = {
+    cpu_request = "1000m"
+    cpu_limit   = "1000m"
+    memory      = "1Gi"
+  }
+}
+
+# Null in community, where there is no provisioner identity to bind.
+variable "provisioner_service_account" {
+  type    = string
+  default = null
+}
+
+variable "provisioner_service_account_name" {
+  description = "Kubernetes service account the provisioner chart creates. The chart renders its workspace RBAC only when it owns the account, so Terraform names it rather than creating it"
+  type        = string
+  default     = "coder-provisioner"
+}

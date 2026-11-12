@@ -188,11 +188,15 @@ carries a full RTX PRO 6000. Stopping the pools is not stopping the deployment: 
 
 `coder_edition` is `community` or `premium`, validated to reject anything else, and the replica count follows from it — **one for community, three for premium**, the latter being Coder's validated-architecture floor. It defaults to `community` in `variables.tf`; set it in your tfvars to change it.
 
-Extra replicas only buy availability if they can coordinate, and that coordination is licensed — see [§5](docs/ARCHITECTURE.md#scheduling). Licensing the deployment is a one-word change:
+Extra replicas only buy availability if they can coordinate, and that coordination is licensed — see [§5](docs/ARCHITECTURE.md#scheduling). Licensing the deployment is three lines in `environments/dev.tfvars`, which is git-ignored:
 
 ```hcl
-coder_edition = "premium"
+coder_edition         = "premium"
+coder_license         = "<licence JWT>"
+coder_license_version = 1   # bump whenever the licence changes
 ```
+
+Premium also moves every build out of `coderd` onto external provisioner pods on their own tainted `provisioner` node pool, and turns on the licensed features: AI Gateway, telemetry, 90-day audit, connection and Boundary log retention, and a 22:00 Europe/London default quiet-hours schedule. Terraform refuses to plan premium without a licence. It writes the licence into Secret Manager write-only, so the licence never reaches state, and `task bootstrap` applies it to Coder.
 
 `coder_replicas` overrides the pairing and is null by default. Note that at one replica `coderd` is a single point of failure alongside the in-cluster database: draining its node interrupts the dashboard and API until it reschedules.
 

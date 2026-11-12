@@ -3,7 +3,8 @@
 #
 # Scheduled onto the control pool, which is static: autoscaler scale-down would
 # drop the long-lived websockets coderd holds open to every client and agent.
-# Provisioners run in-process; external provisionerd is a Premium feature.
+# Provisioners run in-process in community; premium moves them to the
+# coder-provisioner release in provisioner.tf.
 ###
 resource "helm_release" "coder" {
   count = var.create ? 1 : 0
@@ -29,6 +30,11 @@ resource "helm_release" "coder" {
       db_secret_name       = kubernetes_secret_v1.coder_db_url[0].metadata[0].name
       workspace_namespace  = kubernetes_namespace_v1.workspaces[0].metadata[0].name
 
+      # Zero in premium, where the PSK lets the external provisioners register.
+      provisioner_daemons         = var.coder_provisioner_daemons
+      premium                     = local.provisioner_enabled
+      provisioner_psk_secret_name = local.provisioner_psk_secret_name
+
       # The template renders the Auth Proxy sidecar only in cloudsql mode; the
       # other two are empty strings in in-cluster mode and never interpolated.
       database_mode                     = var.database_mode
@@ -44,5 +50,6 @@ resource "helm_release" "coder" {
     helm_release.postgres,
     helm_release.coder_prereqs,
     kubernetes_service_account_v1.coder,
+    kubernetes_secret_v1.provisioner_psk,
   ]
 }

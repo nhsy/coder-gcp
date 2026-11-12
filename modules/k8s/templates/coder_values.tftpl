@@ -143,9 +143,17 @@ coder:
       value: "130.211.0.0/22,35.191.0.0/16"
 
     # In-process provisioners. External provisionerd needs a Premium licence;
-    # setting this to 0 without one queues every build forever.
+    # setting this to 0 without one queues every build forever. Premium sets it
+    # to 0 and authenticates the external provisioners with a pre-shared key.
     - name: CODER_PROVISIONER_DAEMONS
-      value: "3"
+      value: "${provisioner_daemons}"
+%{ if premium ~}
+    - name: CODER_PROVISIONER_DAEMON_PSK
+      valueFrom:
+        secretKeyRef:
+          name: ${provisioner_psk_secret_name}
+          key: psk
+%{ endif ~}
 
     - name: CODER_PROMETHEUS_ENABLE
       value: "true"
@@ -153,4 +161,28 @@ coder:
       value: "0.0.0.0:2112"
 
     - name: CODER_TELEMETRY_ENABLE
-      value: "false"
+      value: "${premium ? "true" : "false"}"
+%{ if premium ~}
+
+    # Premium only, as is telemetry above (off in community). Each of these is a
+    # licensed feature (aibridge, audit_log,
+    # connection_log, boundary), so community renders none of them. AI Gateway
+    # is the current name for AI Bridge; CODER_AIBRIDGE_ENABLED is deprecated.
+    - name: CODER_AI_GATEWAY_ENABLED
+      value: "true"
+
+    # Durations accept a day suffix. Coder advises a year of audit logs for
+    # compliance; 90 days is the lab's choice.
+    - name: CODER_AUDIT_LOGS_RETENTION
+      value: "90d"
+    - name: CODER_CONNECTION_LOGS_RETENTION
+      value: "90d"
+    - name: CODER_BOUNDARY_LOG_RETENTION
+      value: "90d"
+
+    # Quiet hours for users who have not set their own; the nightly forced stop
+    # runs at their start. Enforced through template autostop requirements,
+    # which are part of the licensed advanced_template_scheduling feature.
+    - name: CODER_QUIET_HOURS_DEFAULT_SCHEDULE
+      value: "CRON_TZ=Europe/London 0 22 * * *"
+%{ endif ~}
