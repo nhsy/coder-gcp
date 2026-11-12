@@ -177,7 +177,8 @@ task nodepool:resize -- 2 workspaces  # one pool, any count
 ```
 
 Persistent volumes and the database survive a stop; running workspaces do not, so check
-`task coder:workspaces` first. **GCE VM workspaces are not on a node pool** and keep billing
+`task coder:workspaces` first. In premium the stop parks the external provisioners first and the start
+restores them — otherwise their pods would pull the autoscaled provisioner pool straight back up. **GCE VM workspaces are not on a node pool** and keep billing
 regardless — `nodepool:stop` takes the cluster to zero and leaves every VM workspace running, which
 is a mild waste for a `gce` one and an expensive one for `gce-gpu-96gb`, whose `g4-standard-48`
 carries a full RTX PRO 6000. Stopping the pools is not stopping the deployment: check
