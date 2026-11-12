@@ -39,3 +39,21 @@ variable "premium" {
   type    = bool
   default = false
 }
+
+###
+# The project budget (budget.tf). Monthly, in the billing account's currency.
+###
+variable "budget_enabled" {
+  type    = bool
+  default = true
+}
+
+variable "budget_amount" {
+  type    = number
+  default = 50
+}
+
+variable "budget_currency" {
+  type    = string
+  default = "GBP"
+}

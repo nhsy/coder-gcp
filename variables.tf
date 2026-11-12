@@ -578,3 +578,26 @@ variable "cloudsql_proxy_image" {
   type        = string
   default     = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.25.4"
 }
+
+variable "budget_enabled" {
+  description = "Create a monthly budget on this project that emails the alert address at 50%, 90% and 100% of spend, and when spend is forecast to pass 100%. It alerts only; it never stops spending"
+  type        = bool
+  default     = true
+}
+
+variable "budget_amount" {
+  description = "Monthly budget for this project, in budget_currency. Deliberately low for a lab that is parked most of the time, so a forgotten running cluster or GPU workspace shows up within days"
+  type        = number
+  default     = 50
+
+  validation {
+    condition     = var.budget_amount > 0
+    error_message = "budget_amount must be greater than zero."
+  }
+}
+
+variable "budget_currency" {
+  description = "ISO 4217 code for budget_amount. Must match the billing account's currency, or the apply fails"
+  type        = string
+  default     = "GBP"
+}

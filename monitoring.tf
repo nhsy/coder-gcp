@@ -22,4 +22,15 @@ module "monitoring" {
   # sets to zero, so it would fire permanently there. It is left out in premium
   # until the external-daemon series has been checked on a live deployment.
   premium = local.premium
+
+  # A monthly budget on this project, alerting the same email channel. The
+  # google.billing alias carries the quota project the Budget API requires.
+  budget_enabled  = var.budget_enabled
+  budget_amount   = var.budget_amount
+  budget_currency = var.budget_currency
+
+  providers = {
+    google         = google
+    google.billing = google.billing
+  }
 }

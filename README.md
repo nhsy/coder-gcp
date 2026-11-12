@@ -25,7 +25,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/cloudsql` | Private-IP Cloud SQL instance, its Private Service Access peering, database and user. Empty unless `database_mode = "cloudsql"` |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
-| `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
+| `modules/monitoring` | Email notification channel, the Cloud Monitoring alert policies watching `coderd`, and a monthly budget on the project |
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin:secrets` and `task coder:init` create the owner account |
 | `coder-templates/gce` | Workspace-as-GCE-VM template, pushed with `task coder:template:push:gce`. For work a pod cannot do |

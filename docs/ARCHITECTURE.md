@@ -467,7 +467,7 @@ Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sin
 
 GKE ships metrics and logs to Cloud Operations: `SYSTEM_COMPONENTS` metrics, `SYSTEM_COMPONENTS` and `WORKLOADS` logs, and Google Managed Prometheus enabled on the cluster. `coderd` serves its own Prometheus metrics on `:2112` (`CODER_PROMETHEUS_ENABLE`), scraped every 30s by the `PodMonitoring` in `charts/coder-prereqs`. Coder's own telemetry — the phone-home to coder.com — is disabled in community and enabled in premium; disabled is what produces the `telemetry disabled, unable to notify of security issues` line at startup.
 
-`modules/monitoring` turns those metrics into alerts: one email notification channel and five `google_monitoring_alert_policy` resources (four in premium, which omits `coderd_no_provisioners`), addressed to `var.coder_admin_email`.
+`modules/monitoring` turns those metrics into alerts: one email notification channel and five `google_monitoring_alert_policy` resources (four in premium, which omits `coderd_no_provisioners`), addressed to `var.coder_admin_email`. The same channel receives a monthly project budget (`modules/monitoring/budget.tf`) — see [§13](#13-cost).
 
 | Alert | Condition | For |
 |---|---|---|
@@ -612,6 +612,12 @@ Retained from the reference architecture without change: regional Standard clust
 ---
 
 ## 13. Cost
+
+**A budget watches the bill.** `google_billing_budget` in `modules/monitoring` sets a monthly budget of
+`budget_amount` (in `budget_currency`, defaults in `variables.tf`) on this project alone, and emails the
+alert address at 50%, 90% and 100% of actual spend and when spend is forecast to pass 100%. It alerts and
+nothing more: it never stops spending, and billing data lags by hours. Being scoped to one project, it
+needs only the project's Owner to create, not a role on the billing account.
 
 **No figures here, deliberately.** Prices move, and a number repeated across the repository goes
 stale everywhere except the one place someone remembers to update — which is what happened to the

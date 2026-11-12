@@ -187,7 +187,7 @@ Six modules, applied in dependency order, each consuming the previous one's outp
 | `modules/cloudsql` | Private Service Access range and peering, private-IP Cloud SQL instance, database and user. Every resource gated on `var.create`, which the root sets from `database_mode` |
 | `modules/gke` | Regional GKE Standard cluster; node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies, and in premium the external provisioners |
-| `modules/monitoring` | Email notification channel and the Cloud Monitoring alert policies watching `coderd` |
+| `modules/monitoring` | Email notification channel, the Cloud Monitoring alert policies watching `coderd`, and a monthly budget on the project |
 
 Plus `charts/coder-prereqs` (Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring), `coder-templates/kubernetes`, `coder-templates/gce` and `coder-templates/gce-gpu-96gb` (the three workspace templates), and `environments/dev.tfvars` (the per-deployment values only — project, region, domain, the owner identity, the database mode, the edition and, in premium, the licence; the lab sizing is defaults in `variables.tf`).
 
@@ -587,6 +587,12 @@ Three things about the queries that look like style and are not:
 - **The 5xx ratio needs `or vector(0)` on its numerator.** With no 5xx the numerator is an empty vector and the whole ratio returns no series — healthy by accident rather than by evaluation. Its 15-minute duration is likewise deliberate: ratio conditions produce false incidents below twice the evaluation interval.
 
 Alerts are scoped to the control plane. Adding one is a new entry in `local.alert_policies` in `modules/monitoring/main.tf`, not a new resource. A new email channel arrives `UNVERIFIED` — Google mails a confirmation link and delivers nothing until it is clicked.
+
+**The same channel carries a monthly project budget**, `google_billing_budget` in `modules/monitoring/budget.tf`: `budget_amount` in `budget_currency` (defaults in `variables.tf`), alerting at 50%, 90% and 100% of actual spend and at 100% forecast, with the billing account's default recipients turned off. Three things about it are not obvious:
+
+- **It needs no role on the billing account.** A budget filtered to exactly one project can be created by that project's Owner or Editor; only account-wide or multi-project budgets need Billing Account Administrator or Costs Manager.
+- **It goes through the `google.billing` provider alias**, which sets `user_project_override` and `billing_project`. The Budget API — and the Cloud Billing API that `data "google_project"` reads the billing account through — rejects user credentials with no quota project. The alias keeps that header off every other resource's calls. `cloudbilling` and `billingbudgets` are in `var.services`, so `prereqs` has to run before the first `monitoring` plan, or the billing account reads back empty.
+- **`budget_currency` is explicit** so a mismatch with the account's currency fails the apply rather than creating a budget of the same number in another currency. And a budget only alerts: it never stops spending, and billing data lags by hours.
 
 ## Gotchas
 

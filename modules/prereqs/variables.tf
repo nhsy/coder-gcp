@@ -19,7 +19,11 @@ variable "services" {
   type = list(string)
   default = [
     "artifactregistry.googleapis.com",
+    # The project budget in modules/monitoring: cloudbilling to read the
+    # project's billing account, billingbudgets to create the budget.
+    "billingbudgets.googleapis.com",
     "certificatemanager.googleapis.com",
+    "cloudbilling.googleapis.com",
     "cloudkms.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
