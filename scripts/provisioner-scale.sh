@@ -12,22 +12,44 @@
 # Recording it rather than assuming the default keeps a provisioner_replicas
 # override intact. In community there is no Deployment and both are no-ops.
 #
-# Usage: provisioner-scale.sh <namespace> stop|start
+# In premium a kubectl that cannot reach the cluster is fatal, not a no-op.
+# `nodepool:start` runs `task gke` first, which authenticates through ADC, so a
+# kubectl with expired gcloud credentials or no kubeconfig used to be read as
+# "no Deployment" and the task went green with the provisioners still parked:
+# every build queued forever, with no alert to say so in premium. The edition
+# decides whether there is anything to do; kubectl is only asked once it does.
+#
+# Usage: provisioner-scale.sh <namespace> stop|start <edition>
 #
 set -euo pipefail
 
-readonly NAMESPACE="${1:?usage: provisioner-scale.sh <namespace> stop|start}"
-readonly ACTION="${2:?usage: provisioner-scale.sh <namespace> stop|start}"
+readonly USAGE="usage: provisioner-scale.sh <namespace> stop|start <edition>"
+readonly NAMESPACE="${1:?${USAGE}}"
+readonly ACTION="${2:?${USAGE}}"
+readonly EDITION="${3:?${USAGE}}"
 readonly DEPLOYMENT="coder-provisioner"
 readonly ANNOTATION="coder-gcp/parked-replicas"
 
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "kubectl not found; skipping the provisioner Deployment." >&2
+if [[ "${EDITION}" != "premium" ]]; then
+  echo "coder_edition is ${EDITION}; no provisioner Deployment to ${ACTION}."
   exit 0
 fi
 
-if ! kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" >/dev/null 2>&1; then
-  echo "No ${DEPLOYMENT} Deployment (community edition, or no cluster); nothing to do."
+if ! command -v kubectl >/dev/null 2>&1; then
+  echo "kubectl is required to ${ACTION} the premium provisioners. See 'task deps'." >&2
+  exit 1
+fi
+
+# --ignore-not-found separates the two cases the old probe conflated: a
+# non-zero exit is the cluster refusing or unreachable, empty output is a
+# Deployment that genuinely does not exist yet.
+if ! found="$(kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" --ignore-not-found -o name)"; then
+  echo "Could not read deployment/${DEPLOYMENT} in ${NAMESPACE}. Run 'task credentials' and retry." >&2
+  exit 1
+fi
+
+if [[ -z "${found}" ]]; then
+  echo "No ${DEPLOYMENT} Deployment in ${NAMESPACE}; nothing to ${ACTION}."
   exit 0
 fi
 

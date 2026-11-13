@@ -135,6 +135,8 @@ tasks:
       - task: test
       - helm lint charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip
       - helm template coder-prereqs charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip > /dev/null
+      # Shell tests run against stubbed CLIs and touch no cluster or project.
+      - for t in tests/*.test.sh; do "$t" || exit 1; done
 
   test:ci:
     desc: Full verification pipeline as run in CI
@@ -150,7 +152,7 @@ tasks:
       # `gitleaks dir` scans the working tree. `gitleaks detect` scans git
       # history, which passes vacuously when there are no commits yet.
       - gitleaks dir . --no-banner --redact
-      - shellcheck scripts/*.sh coder-templates/*/*.sh
+      - shellcheck scripts/*.sh tests/*.sh coder-templates/*/*.sh
 
   up:
     desc: Apply the full graph
@@ -475,14 +477,14 @@ tasks:
   nodepool:stop:
     desc: Scale all node pools to zero. Coder goes offline; data survives
     cmds:
-      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} stop
+      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} stop "{{.EDITION | default "community"}}"
       - ./scripts/resize-nodes.sh {{.PROJECT}} {{.REGION}} 0
 
   nodepool:start:
     desc: Restore all node pools to their declared sizes, and the provisioners in premium
     cmds:
       - task: gke
-      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} start
+      - ./scripts/provisioner-scale.sh {{.NAMESPACE}} start "{{.EDITION | default "community"}}"
 
   nodepool:resize:
     desc: "Resize a node pool. Usage: task nodepool:resize -- <count> [pool]"

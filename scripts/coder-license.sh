@@ -119,6 +119,16 @@ if ! want="$(kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" \
   exit 1
 fi
 
+# Zero wanted replicas would otherwise read as "0 of 0 connected" and pass.
+# In premium that is never healthy: every build waits on these daemons. It is
+# almost always provisioner-scale.sh's park left behind by a nodepool:start
+# that could not reach the cluster.
+if (( want == 0 )); then
+  echo "deployment/${DEPLOYMENT} in ${NAMESPACE} is scaled to 0, so no premium build can run." >&2
+  echo "If it was parked by nodepool:stop, run 'task nodepool:start' to restore it." >&2
+  exit 1
+fi
+
 have="$(connected)"
 if (( have >= want )); then
   echo "${have} of ${want} external provisioners connected."

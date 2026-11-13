@@ -236,7 +236,7 @@ variable "coder_license" {
   # On this variable rather than on coder_edition: a validation that reads an
   # ephemeral value is only honoured on the ephemeral variable itself.
   validation {
-    condition     = var.coder_edition != "premium" || var.coder_license != null
+    condition     = var.coder_edition != "premium" || trimspace(var.coder_license == null ? "" : var.coder_license) != ""
     error_message = "coder_edition = \"premium\" needs coder_license set in environments/dev.tfvars."
   }
 }
