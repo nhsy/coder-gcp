@@ -10,7 +10,7 @@ This documents what the Terraform actually creates. It derives from a target-sta
 
 A single Google Cloud project hosts a regional GKE Standard cluster. The Coder control plane (`coderd`) runs as a Deployment on a static node pool; developer workspaces run as pods on a separate autoscaling pool that keeps one warm node. PostgreSQL is an in-cluster Helm release by default, or a private-IP Cloud SQL instance with `database_mode = "cloudsql"` — which the example tfvars selects. Traffic enters through a global external Application Load Balancer configured via Gateway API, protected by Cloud Armor and terminated with a Certificate Manager wildcard certificate.
 
-![Architecture: developer traffic enters through a global external load balancer fronted by Cloud Armor; in-VPC callers reach coderd through a regional internal load balancer via a private DNS zone, and pod workspace agents dial coderd's in-cluster Service; workspaces run as pods or as off-cluster VM and GPU instances, with Cloud NAT for outbound internet traffic](architecture.png)
+![Architecture: developer traffic enters through a global external load balancer fronted by Cloud Armor; in-VPC callers reach coderd through a regional internal load balancer via a private DNS zone, and pod workspace agents dial coderd's in-cluster Service; workspaces run as gVisor-sandboxed pods or as off-cluster VM and GPU instances, with Cloud NAT for outbound internet traffic](architecture.png)
 
 Rendered from [`architecture.svg`](architecture.svg) — see the [README](../README.md#coder-on-gke) for the render command.
 

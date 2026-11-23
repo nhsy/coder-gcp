@@ -68,7 +68,7 @@
   <rect class="node" x="624" y="288" width="256" height="128" rx="12"/>
   <use href="#logo-kubernetes" x="736" y="304" width="32" height="32"/>
   <text class="title" x="752" y="360">Workspace pods</text>
-  <text class="sub" x="752" y="382">kubernetes template</text>
+  <text class="sub" x="752" y="382">kubernetes template · gVisor</text>
   <text class="sub" x="752" y="400">agent dials coderd's Service</text>
 
   <!-- Off-cluster workspaces and secrets -->

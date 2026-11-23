@@ -6,7 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture
 
 This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools (three in premium, which adds one for external provisioners), and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
-![Architecture: a Google Cloud project holding a global external load balancer behind Cloud Armor, a regional internal load balancer that in-VPC callers reach through a private DNS zone, Cloud NAT and Cloud SQL; a regional GKE cluster running coderd, premium-only external provisioners and workspace pods whose agents dial coderd's in-cluster Service; and off-cluster VM and GPU workspaces plus Secret Manager](docs/architecture.png)
+![Architecture: a Google Cloud project holding a global external load balancer behind Cloud Armor, a regional internal load balancer that in-VPC callers reach through a private DNS zone, Cloud NAT and Cloud SQL; a regional GKE cluster running coderd, premium-only external provisioners and gVisor-sandboxed workspace pods whose agents dial coderd's in-cluster Service; and off-cluster VM and GPU workspaces plus Secret Manager](docs/architecture.png)
 
 ## Layout
 
