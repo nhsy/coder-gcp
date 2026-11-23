@@ -639,6 +639,13 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 
 - **A Cloud SQL instance takes two `deletion_protection` flags, and the tier is coupled to the edition.** `deletion_protection` on `google_sql_database_instance` is Terraform-side — the provider refuses to plan the destroy — while `settings.deletion_protection_enabled` is API-side and rejects it server-side; a lab teardown needs both false, and `modules/cloudsql` drives them from the one `cloudsql_deletion_protection` variable so they cannot be set apart. Same class of trap as `deletion_protection` on the GKE cluster, doubled. The edition is the neighbouring one: with `settings.edition` unset, the google provider defaults POSTGRES_16 and later to `ENTERPRISE_PLUS`, which only accepts `db-perf-optimized-N-*` tiers, so the lab's shared-core `db-g1-small` fails at create with `Invalid Tier (...) for (ENTERPRISE_PLUS) Edition` — hence `var.cloudsql_edition`, defaulting to `ENTERPRISE`. Shared-core is substantially cheaper than `db-custom-1-3840` and gives up two things in return: no Cloud SQL SLA, and no `REGIONAL` standby — so raising `cloudsql_availability_type` means raising `cloudsql_tier` to a dedicated core first.
 
+- **A saved plan needs `-var-file` again at apply time.** `coder_license` is `ephemeral`, and
+  Terraform does not store ephemeral values in a plan file, so `terraform apply <planfile>` on its
+  own fails with *"The ephemeral input variable "coder_license" was set during the plan phase, and so
+  must also be set during the apply phase"* — before changing anything. Pass
+  `-var-file=environments/dev.tfvars` to the apply as well. No task saves a plan today; this bites
+  anyone who reaches for `-out` by hand.
+
 - **`coder show <workspace>` does not render `coder_metadata` items.** It lists the resources and
   nothing beneath them, so verifying template metadata from the CLI concludes the items are missing
   when they are present. They are in the dashboard, and at
