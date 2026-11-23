@@ -6,15 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture
 
 This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools (three in premium, which adds one for external provisioners), and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
-![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs including a GPU VM shape, all egressing through Cloud NAT; in-VPC callers resolve the Coder URL through a private zone to a regional internal Gateway, and pod agents dial coderd's in-cluster Service](docs/architecture.png)
-
-The diagram is generated from [`docs/architecture.dot`](docs/architecture.dot) — edit that and re-render rather than editing the PNG. Run it **from the repository root**, since the icon paths are relative to the working directory:
-
-```bash
-dot -Tpng -Gdpi=144 docs/architecture.dot -o docs/architecture.png
-```
-
-Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, vendored so the render needs nothing but Graphviz.
+![Architecture: a Google Cloud project holding a global external load balancer behind Cloud Armor, a regional internal load balancer that in-VPC callers reach through a private DNS zone, Cloud NAT and Cloud SQL; a regional GKE cluster running coderd, premium-only external provisioners and workspace pods whose agents dial coderd's in-cluster Service; and off-cluster VM and GPU workspaces plus Secret Manager](docs/architecture.png)
 
 ## Layout
 

@@ -12,7 +12,7 @@ A single Google Cloud project hosts a regional GKE Standard cluster. The Coder c
 
 ![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](architecture.png)
 
-Generated from [`architecture.dot`](architecture.dot) — see the [README](../README.md#coder-on-gke) for the render command.
+Rendered from [`architecture.svg`](architecture.svg) — see the [README](../README.md#coder-on-gke) for the render command.
 
 ### Component responsibilities
 
