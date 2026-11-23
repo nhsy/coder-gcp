@@ -33,16 +33,21 @@ locals {
   )
 
   # Cluster egress leaves via Cloud NAT. Anything in-cluster that reaches the
-  # public Coder URL or the public GKE endpoint arrives from these addresses.
+  # public GKE endpoint arrives from these addresses.
   nat_cidrs = [for ip in module.network.nat_ip_addresses : "${ip}/32"]
 
-  base_admin_cidrs = concat([local.management_ip], local.nat_cidrs)
+  # Consumed by module.gke -> master_authorized_networks_config. The NAT
+  # addresses stay here: this change did not prove nothing in the VPC uses the
+  # public control-plane endpoint.
+  management_authorized_cidrs = concat([local.management_ip], local.nat_cidrs, var.gke_authorized_networks)
 
-  # Consumed by module.gke -> master_authorized_networks_config
-  management_authorized_cidrs = concat(local.base_admin_cidrs, var.gke_authorized_networks)
-
-  # Consumed by module.k8s -> google_compute_security_policy
-  coder_allowed_cidrs = concat(local.base_admin_cidrs, var.coder_client_cidrs)
+  # Consumed by module.k8s -> google_compute_security_policy. No NAT addresses:
+  # nothing in the VPC reaches the public Coder URL any more. Inside the VPC the
+  # name resolves, through the private zone, to the internal Gateway, which has
+  # no Cloud Armor; pod agents dial the in-cluster Service; premium
+  # provisioners already did. Re-adding them is only right if a new in-VPC
+  # caller is deliberately sent to the public address.
+  coder_allowed_cidrs = concat([local.management_ip], var.coder_client_cidrs)
 
   # Extra coderd replicas only buy availability if they can coordinate -- shared
   # agent connections, one leader for background work -- and that coordination

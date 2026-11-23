@@ -20,21 +20,16 @@ resource "google_compute_security_policy" "default" {
   # Cloud Armor stops at the first rule whose match succeeds, in priority order,
   # so this rule is the allowlist and the one below is the default deny.
   #
-  # It deliberately does not throttle. enforce_on_key = "IP" counts against the
-  # source address Cloud Armor sees, and everything inside the cluster arrives
-  # from the same handful of Cloud NAT addresses -- coderd, every workspace
-  # agent and every in-cluster call to the public URL share one key. A per-IP
-  # threshold is therefore a whole-cluster threshold, and modest use crosses it:
-  # a dashboard load with its websockets, or a template push, is enough to start
-  # returning 429 to traffic that is already allowlisted.
-  #
-  # Restoring it means keying on something that distinguishes callers, not
-  # raising the number. Ingress is already restricted to the allowlist above,
-  # which is what actually bounds exposure here.
+  # It deliberately does not throttle. That was forced while in-cluster callers
+  # hairpinned through Cloud NAT: enforce_on_key = "IP" saw the whole cluster as
+  # a handful of NAT addresses, so a per-IP threshold was a whole-cluster one.
+  # With in-VPC traffic on the internal Gateway the allowlisted sources are
+  # distinct callers again, so a per-IP rate limit is viable now -- not added
+  # here, because the allowlist is what bounds exposure.
   rule {
     action      = "allow"
     priority    = "1000"
-    description = "Allow operator and cluster egress addresses"
+    description = "Allow the operator and coder_client_cidrs"
 
     match {
       versioned_expr = "SRC_IPS_V1"

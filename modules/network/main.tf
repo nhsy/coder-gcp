@@ -59,10 +59,10 @@ resource "google_compute_subnetwork" "subnetwork" {
 # Cloud router and NAT gateway.
 #
 # NAT addresses are reserved statically rather than allocated automatically,
-# because they are referenced downstream: the GKE control plane and Cloud Armor
-# allowlist them (main.tf). In-VPC callers of the Coder URL no longer hairpin
-# through them -- the URL resolves to the internal load balancer below.
-# AUTO_ONLY exposes no stable address to reference.
+# because they are referenced downstream: the GKE control plane allowlists
+# them (main.tf). Cloud Armor no longer does -- in-VPC callers of the Coder URL
+# resolve it to the internal load balancer below, so nothing hairpins out
+# through NAT and back in. AUTO_ONLY exposes no stable address to reference.
 ###
 resource "google_compute_address" "nat" {
   count = var.nat_ip_count

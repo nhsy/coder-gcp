@@ -92,7 +92,7 @@ variable "gke_authorized_networks" {
 }
 
 variable "coder_client_cidrs" {
-  description = "Additional CIDRs permitted through Cloud Armor to reach Coder, on top of the operator IP and the Cloud NAT addresses"
+  description = "Additional CIDRs permitted through Cloud Armor to reach Coder, on top of the operator IP"
   type        = list(string)
   default     = []
 }
