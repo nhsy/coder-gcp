@@ -18,7 +18,18 @@
 # root outputs are only written by an untargeted apply -- after the phased
 # sequence alone, coder_url is absent from state and the lookup fails.
 #
-# Usage: gateway-check.sh <domain>
+# With --wait, retries until the check passes or the timeout expires, which is
+# what `task all` wants straight after an apply: the global certificate and the
+# load balancer come up on their own schedule. Only "not yet" is retried. A 403
+# from Cloud Armor or a missing A record is a configuration fault that no
+# amount of waiting fixes, so it fails at once rather than holding the run for
+# the whole window -- a wait long enough to cover it would only hide it.
+#
+# The loop lives here rather than in the Taskfile because Task runs inline
+# commands through its own shell interpreter, which has no $SECONDS: a deadline
+# computed there never arrives, and the wait spins forever.
+#
+# Usage: gateway-check.sh <domain> [--wait [seconds]]
 #
 set -euo pipefail
 
@@ -31,6 +42,16 @@ readonly PATH_HEALTHZ="/healthz"
 # request reached coderd and it answered with something other than 200.
 readonly RC_BROKEN=2
 readonly RC_UNEXPECTED=3
+# RC_DENIED is RC_BROKEN that waiting cannot fix: Cloud Armor refused us.
+readonly RC_DENIED=4
+
+# check_once() exit statuses: 0 serving, RC_RETRY not yet, RC_FINAL a fault
+# that --wait must not retry.
+readonly RC_RETRY=1
+readonly RC_FINAL=4
+
+readonly DEFAULT_WAIT=900
+readonly INTERVAL=30
 
 # One request, every fact worth having. ssl_verify_result is 0 only when the
 # served chain validates against the local trust store, which is the check a
@@ -110,7 +131,7 @@ probe() {
     403)
       echo "  Denied by Cloud Armor. Your management IP is not in the allowlist." >&2
       echo "  It is read at plan time; re-run 'task tf:apply' if your address changed." >&2
-      return "${RC_BROKEN}"
+      return "${RC_DENIED}"
       ;;
     500 | 502 | 503 | 504)
       echo "  Reached the load balancer but not a healthy backend." >&2
@@ -121,10 +142,10 @@ probe() {
   esac
 }
 
-main() {
-  local domain="${1:?domain required}"
+check_once() {
+  local domain="${1}"
   local wildcard="probe.${domain}"
-  local failed=0
+  local failed=0 denied=0 rc
 
   # Both resolvers, side by side. The public one answers "do the records
   # exist", the local one answers "will curl find them" -- and they are
@@ -162,24 +183,87 @@ main() {
   if [[ -z "$(dig +short A "${domain}" "${RESOLVER}")" ]]; then
     echo "No A record for ${domain}." >&2
     echo "They are created by modules/prereqs -- run 'task prereqs'." >&2
-    exit 1
+    return "${RC_FINAL}"
   fi
 
-  probe "${domain}" "apex" || failed=1
+  rc=0
+  probe "${domain}" "apex" || rc=$?
+  ((rc == 0)) || failed=1
+  ((rc != RC_DENIED)) || denied=1
 
   # Any label resolves through the wildcard A record; this one is arbitrary.
   # Workspace apps are served here, so a broken path is a real failure -- but
   # coderd may legitimately answer a health probe on an unknown subdomain with
   # something other than 200, and that is not.
-  probe "${wildcard}" "wildcard" || (($? != RC_BROKEN)) || failed=1
+  rc=0
+  probe "${wildcard}" "wildcard" || rc=$?
+  ((rc != RC_BROKEN && rc != RC_DENIED)) || failed=1
+  ((rc != RC_DENIED)) || denied=1
 
   echo
+  if ((denied)); then
+    echo "Gateway is not serving correctly." >&2
+    return "${RC_FINAL}"
+  fi
   if ((failed)); then
     echo "Gateway is not serving correctly." >&2
-    exit 1
+    return "${RC_RETRY}"
   fi
 
   echo "Gateway is serving over TLS and Cloud Armor allows this address."
+}
+
+usage() {
+  echo "Usage: $(basename "$0") <domain> [--wait [seconds]]" >&2
+}
+
+main() {
+  local domain="${1:-}"
+  local timeout=0
+
+  if [[ -z "${domain}" ]]; then
+    usage
+    exit 2
+  fi
+  shift
+
+  # Reject anything else rather than ignoring it, as the other checks do.
+  if [[ $# -gt 0 ]]; then
+    if [[ "$1" != "--wait" ]]; then
+      echo "Unknown argument: $1" >&2
+      usage
+      exit 1
+    fi
+    timeout="${2:-${DEFAULT_WAIT}}"
+    if ! [[ "${timeout}" =~ ^[0-9]+$ ]]; then
+      echo "--wait takes a number of seconds, got: ${timeout}" >&2
+      exit 1
+    fi
+  fi
+
+  local deadline=$((SECONDS + timeout))
+  local rc
+
+  while true; do
+    rc=0
+    check_once "${domain}" || rc=$?
+
+    case "${rc}" in
+      0) return 0 ;;
+      "${RC_FINAL}") exit 1 ;;
+    esac
+
+    if ((SECONDS + INTERVAL > deadline)); then
+      if ((timeout > 0)); then
+        echo "The public endpoint is still failing after ${timeout}s." >&2
+      fi
+      exit 1
+    fi
+
+    echo "  not yet -- retrying in ${INTERVAL}s ($((deadline - SECONDS))s left)"
+    echo
+    sleep "${INTERVAL}"
+  done
 }
 
 main "$@"

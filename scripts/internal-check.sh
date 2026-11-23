@@ -23,7 +23,9 @@
 #
 # With --vm <workspace>, the same curl runs inside a running gce workspace over
 # `coder ssh` instead, which proves the path from the workspace VM subnet. That
-# needs a Coder session; the pod probe needs only kubeconfig.
+# needs a Coder session for this deployment -- checked against `coder whoami`,
+# because the CLI holds one session and a workspace of the same name on another
+# deployment would otherwise answer. The pod probe needs only kubeconfig.
 #
 # With --wait, retries until the probe passes or the timeout expires. Straight
 # after an apply the regional certificate and the load balancer come up on
@@ -33,11 +35,12 @@
 # Usage: internal-check.sh <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>]
 #
 # The URL and address are passed in rather than read from `terraform output`
-# because the root outputs are only written by an untargeted apply.
+# because the root outputs are only written by an untargeted apply. The
+# namespace comes from WORKSPACE_NAMESPACE, which the Taskfile sets.
 #
 set -euo pipefail
 
-readonly NAMESPACE="coder-workspaces"
+readonly NAMESPACE="${WORKSPACE_NAMESPACE:-coder-workspaces}"
 readonly POD="internal-check"
 readonly POD_TIMEOUT=180
 readonly DEFAULT_TIMEOUT=300
@@ -123,11 +126,14 @@ MANIFEST
   kubectl logs "${POD}" -n "${NAMESPACE}" 2>/dev/null | tail -1 | grep -E "${RESULT_RE}" || true
 }
 
+# stderr is kept rather than discarded: "workspace not found" or "not logged
+# in" would otherwise read as "No response at all". It goes to the terminal, not
+# into the result, which is stdout only.
 probe_vm() {
   local url="$1" workspace="$2"
 
   coder ssh "${workspace}" -- \
-    curl -sS -o /dev/null -w "'%{remote_ip} %{http_code}\n'" --max-time 30 "${url}/healthz" 2>/dev/null |
+    curl -sS -o /dev/null -w "'%{remote_ip} %{http_code}\n'" --max-time 30 "${url}/healthz" |
     tail -1 | grep -E "${RESULT_RE}" || true
 }
 
@@ -141,6 +147,11 @@ report_failure() {
       echo "Pod events:" >&2
       kubectl describe pod "${POD}" -n "${NAMESPACE}" 2>&1 | tail -20 >&2
     fi
+  elif [[ -z "${ip}" ]]; then
+    # curl leaves %{remote_ip} empty when no connection was made at all, so
+    # this is not a wrong address -- nothing was reached.
+    echo "Could not resolve or connect to the Coder URL from ${VM:-the pod}." >&2
+    echo "Check DNS, and that the workspace-egress NetworkPolicy admits ${want} on 443." >&2
   elif [[ "${ip}" != "${want}" ]]; then
     echo "Connected to ${ip:-nothing}, not the internal Gateway at ${want}." >&2
     echo "The private zone is missing or not attached to the VPC, so in-VPC traffic still goes public." >&2
@@ -158,11 +169,23 @@ main() {
   local url="${1:-}" want="${2:-}"
   local timeout=0
 
-  if [[ -z "${url}" || -z "${want}" ]]; then
+  if [[ -z "${url}" ]]; then
+    usage
+    exit 2
+  fi
+  if [[ -z "${want}" ]]; then
+    echo "No internal Gateway address given. It is reserved by 'task infra' (coder-ilb-*)." >&2
     usage
     exit 2
   fi
   shift 2
+
+  # One IPv4 address. The Taskfile looks it up by name prefix, so a second
+  # matching address would arrive here as two lines.
+  if ! [[ "${want}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Expected one internal IPv4 address, got: $(tr '\n' ' ' <<<"${want}")" >&2
+    exit 2
+  fi
 
   # Reject anything else rather than ignoring it. A flag meant for terraform
   # arriving here means a caller passed CLI_ARGS through by mistake.
@@ -181,7 +204,7 @@ main() {
         ;;
       --vm)
         VM="${2:-}"
-        if [[ -z "${VM}" ]]; then
+        if [[ -z "${VM}" || "${VM}" == --* ]]; then
           echo "--vm takes a workspace name" >&2
           exit 1
         fi
@@ -200,6 +223,10 @@ main() {
   if [[ -n "${VM}" ]]; then
     if ! command -v coder >/dev/null 2>&1; then
       echo "--vm needs the Coder CLI. Run 'task coder:session' after installing it." >&2
+      exit 1
+    fi
+    if ! coder whoami 2>/dev/null | grep -qF "running at ${url},"; then
+      echo "The Coder CLI is not signed in to ${url}. Run 'task coder:session'." >&2
       exit 1
     fi
   elif ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then

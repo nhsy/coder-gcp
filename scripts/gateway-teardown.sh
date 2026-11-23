@@ -182,7 +182,11 @@ main() {
 
     if ((SECONDS + INTERVAL > deadline)); then
       echo >&2
-      echo "The Gateway controller has not released the policy after ${timeout}s." >&2
+      if [[ -n "${held}" ]]; then
+        echo "The Gateway controller has not released the policy after ${timeout}s." >&2
+      else
+        echo "The Gateway controller has not removed the internal load balancer after ${timeout}s." >&2
+      fi
       echo "That usually means it is gone -- the cluster deleted before it finished reconciling." >&2
       if [[ -n "${held}" ]]; then
         echo "Detach the policy by hand and re-run the task:" >&2

@@ -46,7 +46,7 @@ output "network_name" {
 }
 
 output "nat_ip_addresses" {
-  description = "Static Cloud NAT egress addresses, allowlisted on Cloud Armor and the GKE control plane"
+  description = "Static Cloud NAT egress addresses, allowlisted on the GKE control plane"
   value       = module.network.nat_ip_addresses
 }
 

@@ -463,7 +463,7 @@ Workspace pods pull `IfNotPresent` from a tag mirrored into this deployment's Ar
 | Node identity | Dedicated service account, not the default Compute Engine one |
 | Workload Identity | Enabled cluster-wide; no service account keys |
 | Shielded nodes | Secure boot, integrity monitoring |
-| Perimeter | Cloud Armor: allowlisted sources permitted, everything else denied 403. No rate limit — per-IP keying cannot distinguish callers behind Cloud NAT |
+| Perimeter | Cloud Armor: allowlisted sources permitted, everything else denied 403. No rate limit configured; per-IP keying is viable now that in-VPC callers no longer arrive from the Cloud NAT addresses |
 | Image provenance | Workspace image mirrored into Artifact Registry with immutable tags; pods pull a pinned tag `IfNotPresent` |
 
 Not implemented: Binary Authorization, VPC Service Controls, CMEK, audit log sink to BigQuery, and Coder's `CODER_EXTERNAL_TOKEN_ENCRYPTION_KEYS`. These are listed in the reference architecture and are appropriate for production, not for this lab.

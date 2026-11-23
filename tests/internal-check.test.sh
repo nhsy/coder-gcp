@@ -37,6 +37,16 @@ exit 0
 STUB
 chmod +x "${work}/bin/kubectl"
 
+# STUB_WHOAMI: what `coder whoami` prints; STUB_SSH: the remote curl's output
+cat >"${work}/bin/coder" <<'STUB'
+#!/bin/bash
+case "$1" in
+  whoami) echo "${STUB_WHOAMI:-}" ;;
+  ssh) echo "${STUB_SSH:-}" ;;
+esac
+STUB
+chmod +x "${work}/bin/coder"
+
 failures=0
 
 # run <name> <expected-rc> <expected-output-pattern|-> <script args...>
@@ -70,6 +80,27 @@ STUB_RESULT="34.120.1.2 200" run resolved-public 1 "not the internal Gateway" "$
 STUB_RESULT="${VIP} 502" run backend-unhealthy 1 "answered 502" "${URL}" "${VIP}"
 STUB_RESULT="${VIP} 000" run tls-failure 1 "TLS or the listener" "${URL}" "${VIP}"
 STUB_RESULT="" run no-response 1 "No response" "${URL}" "${VIP}"
+
+# No connection at all: curl leaves remote_ip empty. That is a blocked or
+# unresolvable path, not a wrong address, and must not blame the private zone.
+STUB_RESULT=" 000" run not-connected 1 "Could not resolve or connect" "${URL}" "${VIP}"
+if grep -q "private zone" "${work}/not-connected.out"; then
+  echo "FAIL not-connected: blamed the private zone"
+  failures=$((failures + 1))
+fi
+
+# --vm: a CLI signed in to another deployment is refused before any probe.
+STUB_WHOAMI="Coder is running at https://other.example.com, You're authenticated as admin" \
+  run vm-wrong-deployment 1 "not signed in to ${URL}" "${URL}" "${VIP}" --vm ws
+STUB_WHOAMI="Coder is running at ${URL}, You're authenticated as admin" STUB_SSH="${VIP} 200" \
+  run vm-pass 0 "from workspace ws, through the internal Gateway" "${URL}" "${VIP}" --vm ws
+
+# --vm followed by another flag is a missing workspace name, not a workspace.
+run vm-missing-name 1 "takes a workspace name" "${URL}" "${VIP}" --vm --wait
+
+# Two matching addresses arrive as two lines; refuse rather than compare.
+run two-addresses 2 "Expected one internal IPv4" "${URL}" "${VIP}
+10.64.0.9"
 
 # A wait too short for a retry still probes once and reports the timeout.
 STUB_RESULT="34.120.1.2 200" run wait-times-out 1 "after 1s" "${URL}" "${VIP}" --wait 1

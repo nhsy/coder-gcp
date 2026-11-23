@@ -499,6 +499,9 @@ tasks:
   # references because ignore_error applies to a command and not to a task
   # reference: a failing delegation:check would otherwise abort the run at the
   # first heading, which is precisely the case this exists to report on.
+  # Read-only by design, so the internal path is not probed here:
+  # internal:check creates a pod on the workspace pool, which can block for
+  # minutes or scale a node up when the pool is parked. Run it separately.
   status:
     desc: Summarise deployment health -- delegation, certificate, Gateway, database, pods, endpoint
     cmds:
@@ -521,10 +524,6 @@ tasks:
       - cmd: echo "== Pods =="
         silent: true
       - cmd: ./scripts/pod-health.sh {{.NAMESPACE}} {{.WORKSPACE_NAMESPACE}}
-        ignore_error: true
-      - cmd: echo "== Internal endpoint =="
-        silent: true
-      - cmd: task internal:check
         ignore_error: true
       - cmd: echo "== Public endpoint =="
         silent: true
@@ -637,24 +636,28 @@ tasks:
   # Empty before `task infra`, which the script reports as a usage error.
   internal:check:
     desc: "Prove in-VPC callers reach Coder through the internal Gateway. Add -- --vm <workspace> to test from a gce workspace"
+    # ARGS lets internal:wait reuse this task without inheriting CLI_ARGS, which
+    # is global and carries terraform flags inside `task all`. A failed gcloud
+    # lookup -- an expired login -- fails the task with gcloud's own error
+    # rather than reaching the script as an empty address.
     vars:
       INTERNAL_IP:
         sh: >-
           gcloud compute addresses list --project {{.PROJECT}} --regions {{.REGION}}
-          --filter='name~^coder-ilb-' --format='value(address)' 2>/dev/null || true
-    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{.CLI_ARGS}}
+          --filter='name~^coder-ilb-' --format='value(address)'
+    env:
+      WORKSPACE_NAMESPACE: "{{.WORKSPACE_NAMESPACE}}"
+    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{if .ARGS}}{{.ARGS}}{{else}}{{.CLI_ARGS}}{{end}}
 
   # The one to run straight after an apply that touched the internal Gateway,
   # its certificate or the private zone, which all come up on their own
   # schedule. No {{.CLI_ARGS}}, for the reason given on delegation:check above.
   internal:wait:
     desc: Poll the internal path for fifteen minutes until it serves through the internal Gateway
-    vars:
-      INTERNAL_IP:
-        sh: >-
-          gcloud compute addresses list --project {{.PROJECT}} --regions {{.REGION}}
-          --filter='name~^coder-ilb-' --format='value(address)' 2>/dev/null || true
-    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" --wait 900
+    cmds:
+      - task: internal:check
+        vars:
+          ARGS: --wait 900
 
   gateway:check:
     desc: Curl the public endpoint from here. Proves TLS, routing and the management IP allowlist
@@ -662,19 +665,13 @@ tasks:
 
   # gateway:check polled for fifteen minutes, for `task all`: the global
   # certificate and the external load balancer come up on their own schedule,
-  # so a first failure straight after the apply usually means "not yet".
+  # so a first failure straight after the apply usually means "not yet". The
+  # loop is in the script, not here -- Task's built-in shell has no $SECONDS, so
+  # a deadline computed inline never arrives. A 403 or a missing A record fails
+  # at once. No {{.CLI_ARGS}}, for the reason given on delegation:check.
   gateway:wait:
     desc: Poll the public endpoint for fifteen minutes until gateway:check passes
-    cmd: |
-      deadline=$((SECONDS + 900))
-      until ./scripts/gateway-check.sh "{{.DOMAIN}}"; do
-        if (( SECONDS + 30 > deadline )); then
-          echo "The public endpoint is still failing after 15 minutes." >&2
-          exit 1
-        fi
-        echo "  not yet -- retrying in 30s"
-        sleep 30
-      done
+    cmd: ./scripts/gateway-check.sh "{{.DOMAIN}}" --wait 900
 
   # gateway:check asserts; this one just shows. Reach for it when a specific
   # path or header is in question rather than the health of the path as a whole.
