@@ -35,6 +35,9 @@ remote backend. Nothing is opened to the network to make this work.
   holds it. Save your work first.
 - **The home volume is pinned to one zone.** It binds to whichever zone the pod first landed in, and
   the workspace pool is deliberately single-zone so a restart always finds it again.
+- **The agent talks to coderd inside the cluster.** It connects to coderd's in-cluster Service
+  rather than the public URL, so it never goes through a load balancer. Your browser, the CLI and
+  the PyCharm link still use the public URL.
 - **The pod carries no Kubernetes credential.** The service account token is not mounted, and a
   network policy blackholes the node metadata server. Nothing in a workspace needs either.
 - **The image is a pinned tag** mirrored into the deployment's own Artifact Registry, not pulled

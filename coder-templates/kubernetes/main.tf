@@ -49,6 +49,29 @@ locals {
   # PVs snapshotted or retained first.
   instance = "coder-${data.coder_workspace.me.id}"
 
+  # The agent dials coderd's in-cluster Service rather than the access URL: a
+  # pod workspace runs in the same cluster as coderd, so even the internal
+  # Gateway is a hop it does not need. The rewrite covers the agent binary
+  # download and the exported CODER_AGENT_URL together, since bootstrap_linux.sh
+  # builds both from one ACCESS_URL. Plain HTTP, bounded by the coderd-ingress
+  # NetworkPolicy (modules/k8s/networkpolicy.tf). DERP still uses the access
+  # URL's hostname from the DERP map, which the private zone resolves to the
+  # internal Gateway.
+  #
+  # Not `provider "coder" { url = ... }`, which Coder documents for this: it
+  # also sets data.coder_workspace.me.access_url, and the jetbrains module
+  # builds its jetbrains:// link from that, so the PyCharm button would send the
+  # user's laptop to svc.cluster.local. Not a CODER_AGENT_URL env var either:
+  # the bootstrap script exports it from ACCESS_URL unconditionally. The
+  # replace() is a string rewrite of a generated script, so the precondition on
+  # the Deployment fails the build if it ever stops matching, rather than
+  # silently putting agents back on the load balancer.
+  #
+  # Hardcoded like coder-workspace-ssd below: the template is pushed on its own
+  # and has no view of modules/k8s. The chart's Service listens on 80.
+  agent_url         = "http://coder.coder.svc.cluster.local"
+  agent_init_script = replace(coder_agent.main.init_script, trimsuffix(data.coder_workspace.me.access_url, "/"), local.agent_url)
+
   # Attribution, so that `kubectl get pvc -L com.coder.workspace.name` answers
   # the question the UUID no longer does. Applied to object metadata and the pod
   # template, and deliberately *not* to the Deployment's selector: a selector is
@@ -316,6 +339,13 @@ resource "kubernetes_deployment_v1" "workspace" {
 
   wait_for_rollout = false
 
+  lifecycle {
+    precondition {
+      condition     = strcontains(local.agent_init_script, local.agent_url)
+      error_message = "The agent init script no longer contains the access URL, so the in-cluster agent URL rewrite did not apply. Check the coder provider's bootstrap script format."
+    }
+  }
+
   metadata {
     name        = local.instance
     namespace   = var.namespace
@@ -417,7 +447,7 @@ resource "kubernetes_deployment_v1" "workspace" {
           # cold start on a pool that scales to zero. Safe because the image is
           # passed as a pinned tag; a mutable tag would now be cached per node.
           image_pull_policy = "IfNotPresent"
-          command           = ["sh", "-c", coder_agent.main.init_script]
+          command           = ["sh", "-c", local.agent_init_script]
 
           env {
             name  = "CODER_AGENT_TOKEN"
