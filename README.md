@@ -88,7 +88,7 @@ Three, chosen when a workspace is created:
 
 | Template | Workspace is | For |
 |---|---|---|
-| `kubernetes` | a pod on the `workspaces` node pool | most work — fast start on the warm node, home volume persists |
+| `kubernetes` | a pod on the `workspaces` node pool, sandboxed with gVisor | most work — fast start on the warm node, home volume persists |
 | `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
 | `gce-gpu-96gb` | the same VM with one NVIDIA RTX PRO 6000 Blackwell | GPU work — training, inference, CUDA |
 

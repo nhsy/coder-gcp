@@ -639,15 +639,27 @@ tasks:
     # ARGS lets internal:wait reuse this task without inheriting CLI_ARGS, which
     # is global and carries terraform flags inside `task all`. A failed gcloud
     # lookup -- an expired login -- fails the task with gcloud's own error
-    # rather than reaching the script as an empty address.
+    # rather than reaching the script as an empty value, for both vars below.
     vars:
       INTERNAL_IP:
         sh: >-
           gcloud compute addresses list --project {{.PROJECT}} --regions {{.REGION}}
           --filter='name~^coder-ilb-' --format='value(address)'
+      # The workspaces pool's GKE Sandbox type, read from the live pool rather
+      # than terraform output so the check works after a phased apply. Empty
+      # for runc. Deliberately unpiped: Task's shell has no pipefail, so
+      # `describe | tr` would turn a failed lookup -- a second cluster, a
+      # renamed pool, an expired login -- into an empty value, and the probe
+      # would sit Pending behind the sandbox taint until it timed out. The API
+      # reports GVISOR; the RuntimeClass is gvisor, so the cmd lowercases it.
+      RUNTIME_CLASS:
+        sh: >-
+          gcloud container node-pools describe workspaces --project {{.PROJECT}} --region {{.REGION}}
+          --cluster "$(gcloud container clusters list --project {{.PROJECT}} --region {{.REGION}} --format='value(name)')"
+          --format='value(config.sandboxConfig.type)'
     env:
       WORKSPACE_NAMESPACE: "{{.WORKSPACE_NAMESPACE}}"
-    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{if .ARGS}}{{.ARGS}}{{else}}{{.CLI_ARGS}}{{end}}
+    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{if .RUNTIME_CLASS}}--runtime-class {{.RUNTIME_CLASS | lower}}{{end}} {{if .ARGS}}{{.ARGS}}{{else}}{{.CLI_ARGS}}{{end}}
 
   # The one to run straight after an apply that touched the internal Gateway,
   # its certificate or the private zone, which all come up on their own
@@ -766,12 +778,15 @@ tasks:
     vars:
       REGISTRY:
         sh: terraform output -raw artifact_registry_url
+      RUNTIME_CLASS:
+        sh: terraform output -raw workspace_runtime_class
     cmd: >-
       coder templates push {{.TEMPLATE_NAME}}
       --directory {{.TEMPLATE_DIR}}
       --variable image={{.REGISTRY}}/{{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
       --variable namespace={{.WORKSPACE_NAMESPACE}}
       --variable coder_namespace={{.NAMESPACE}}
+      --variable runtime_class={{.RUNTIME_CLASS}}
       {{.CLI_ARGS}}
 
   image:mirror:

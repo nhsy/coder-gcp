@@ -66,6 +66,7 @@ variable "node_pools" {
       value  = string
       effect = string
     })), [])
+    sandbox = optional(string)
   }))
 
   # node_count and min_count/max_count are mutually exclusive. Caught here

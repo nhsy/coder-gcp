@@ -32,7 +32,10 @@
 # their own schedule, so a first failure usually means "not yet". Only the
 # probe is retried -- an unreachable cluster fails at once.
 #
-# Usage: internal-check.sh <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>]
+# With --runtime-class gvisor, the probe pod runs under GKE Sandbox, as pod
+# workspaces do when the workspaces pool is sandboxed.
+#
+# Usage: internal-check.sh <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>] [--runtime-class gvisor]
 #
 # The URL and address are passed in rather than read from `terraform output`
 # because the root outputs are only written by an untargeted apply. The
@@ -47,7 +50,7 @@ readonly DEFAULT_TIMEOUT=300
 readonly INTERVAL=15
 
 usage() {
-  echo "Usage: $(basename "$0") <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>]" >&2
+  echo "Usage: $(basename "$0") <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>] [--runtime-class gvisor]" >&2
 }
 
 cleanup() {
@@ -92,12 +95,23 @@ probe_pod() {
 
   cleanup_and_wait
 
+  # On a sandboxed pool the probe runs under the same RuntimeClass a workspace
+  # does, so it proves the path through gVisor rather than around it -- and
+  # without it the pod would not tolerate GKE's sandbox taint at all. GKE
+  # accepts the seccomp and no-new-privileges settings below under gVisor and
+  # ignores them; measured, not assumed.
+  local runtime_line=""
+  if [[ -n "${RUNTIME_CLASS}" ]]; then
+    runtime_line="  runtimeClassName: ${RUNTIME_CLASS}"
+  fi
+
   kubectl apply -n "${NAMESPACE}" -f - >/dev/null <<MANIFEST
 apiVersion: v1
 kind: Pod
 metadata:
   name: ${POD}
 spec:
+${runtime_line}
   restartPolicy: Never
   automountServiceAccountToken: false
   nodeSelector:
@@ -164,6 +178,7 @@ report_failure() {
 }
 
 VM=""
+RUNTIME_CLASS=""
 
 main() {
   local url="${1:-}" want="${2:-}"
@@ -206,6 +221,14 @@ main() {
         VM="${2:-}"
         if [[ -z "${VM}" || "${VM}" == --* ]]; then
           echo "--vm takes a workspace name" >&2
+          exit 1
+        fi
+        shift
+        ;;
+      --runtime-class)
+        RUNTIME_CLASS="${2:-}"
+        if [[ "${RUNTIME_CLASS}" != "gvisor" ]]; then
+          echo "--runtime-class takes \"gvisor\", got: ${RUNTIME_CLASS}" >&2
           exit 1
         fi
         shift

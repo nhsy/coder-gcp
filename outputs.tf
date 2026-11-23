@@ -20,6 +20,16 @@ output "workspace_gce_service_account_email" {
   value       = module.prereqs.workspace_gce_service_account_email
 }
 
+# Consumed by task coder:template:push, which passes it to the kubernetes
+# template's runtime_class variable so workspace pods ask for the runtime the
+# workspaces pool actually has. "runc" rather than empty for an unsandboxed
+# pool, so the template variable can be required without having to accept an
+# empty value. node_pools validates that the workspaces key exists.
+output "workspace_runtime_class" {
+  description = "Runtime pod workspaces run under: \"gvisor\" or \"runc\""
+  value       = coalesce(local.node_pools["workspaces"].sandbox, "runc")
+}
+
 output "workspace_subnet_name" {
   description = "Subnet GCE workspace VMs are created in"
   value       = local.workspace_subnet_name

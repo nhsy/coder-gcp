@@ -129,6 +129,26 @@ variable "image" {
   }
 }
 
+# The GKE Sandbox runtime the workspaces pool runs, filled by
+# task coder:template:push from the workspace_runtime_class output so the two
+# cannot drift. A mismatch fails quietly either way: a gvisor pod with no gVisor
+# node, or a runc pod without the sandbox toleration, sits Pending while
+# wait_for_rollout = false reports the build green.
+#
+# Required, with no default, for the reason image is: a default would have to
+# guess the pool's runtime, and a hand-run `coder templates push` that forgot
+# the variable would ship the quiet mismatch above. "runc" rather than an empty
+# string, so an omitted value and a deliberate runc choice cannot look alike.
+variable "runtime_class" {
+  description = "Runtime for workspace pods: \"gvisor\" when the workspaces pool is sandboxed, \"runc\" otherwise. task coder:template:push supplies it"
+  type        = string
+
+  validation {
+    condition     = contains(["gvisor", "runc"], var.runtime_class)
+    error_message = "runtime_class must be \"gvisor\" or \"runc\"."
+  }
+}
+
 data "coder_parameter" "cpu" {
   name         = "cpu"
   display_name = "CPU"
@@ -410,6 +430,11 @@ resource "kubernetes_deployment_v1" "workspace" {
         # reachable-credential hole that the NetworkPolicy blackholing
         # 169.254.169.254 exists to close for the node metadata server.
         automount_service_account_token = false
+
+        # gVisor, when the pool is sandboxed. GKE adds the matching toleration
+        # and node affinity to a pod that names the RuntimeClass, so the
+        # selector and toleration below need nothing extra for it.
+        runtime_class_name = var.runtime_class != "runc" ? var.runtime_class : null
 
         # Targets the autoscaling workspace pool, never the control pool.
         node_selector = {

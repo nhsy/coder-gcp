@@ -147,6 +147,17 @@ resource "google_container_node_pool" "default" {
       mode = "GKE_METADATA"
     }
 
+    # GKE Sandbox. Immutable, so toggling it replaces the pool. gVisor needs
+    # the COS containerd image, which is already the default and is left
+    # unset; GKE rejects the combination itself if that ever changes.
+    dynamic "sandbox_config" {
+      for_each = each.value.sandbox != null ? [each.value.sandbox] : []
+
+      content {
+        type = upper(sandbox_config.value)
+      }
+    }
+
     shielded_instance_config {
       enable_secure_boot          = true
       enable_integrity_monitoring = true

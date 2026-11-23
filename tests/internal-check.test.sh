@@ -30,7 +30,7 @@ case "$*" in
   "get namespace"*) exit "${STUB_NS_RC:-0}" ;;
   "get pod"*"jsonpath"*) echo "Succeeded" ;;
   "get pod"*) exit 1 ;;
-  "apply"*) cat >/dev/null ;;
+  "apply"*) cat >"${STUB_LOG}.manifest" ;;
   "logs"*) [[ -n "${STUB_RESULT:-}" ]] && echo "${STUB_RESULT}" ;;
 esac
 exit 0
@@ -113,6 +113,32 @@ run no-address 2 "Usage" "${URL}" ""
 
 # A terraform flag passed through by mistake is rejected, not ignored.
 run stray-flag 1 "Unknown argument" "${URL}" "${VIP}" -auto-approve
+
+# On a sandboxed workspaces pool the probe must ask for the RuntimeClass, or it
+# never tolerates GKE's sandbox taint and sits Pending until the timeout.
+# assert_manifest <case> <present|absent>
+assert_manifest() {
+  local manifest="${work}/$1.log.manifest"
+  if [[ ! -f "${manifest}" ]]; then
+    echo "FAIL $1: no manifest was applied"
+    failures=$((failures + 1))
+  elif [[ "$2" == present ]] && ! grep -qx "  runtimeClassName: gvisor" "${manifest}"; then
+    echo "FAIL $1: manifest does not set runtimeClassName: gvisor"
+    failures=$((failures + 1))
+  elif [[ "$2" == absent ]] && grep -q "runtimeClassName" "${manifest}"; then
+    echo "FAIL $1: manifest sets a runtimeClassName on a runc pool"
+    failures=$((failures + 1))
+  fi
+}
+
+STUB_RESULT="${VIP} 200" run gvisor-pass 0 "through the internal Gateway" "${URL}" "${VIP}" --runtime-class gvisor
+assert_manifest gvisor-pass present
+STUB_RESULT="${VIP} 200" run runc-pass 0 "through the internal Gateway" "${URL}" "${VIP}"
+assert_manifest runc-pass absent
+
+# Only gvisor is a RuntimeClass the pools can have; anything else is a typo.
+run runtime-class-unknown 1 "takes \"gvisor\"" "${URL}" "${VIP}" --runtime-class runc
+run runtime-class-missing 1 "takes \"gvisor\"" "${URL}" "${VIP}" --runtime-class
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} case(s) failed."

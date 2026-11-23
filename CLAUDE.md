@@ -497,6 +497,32 @@ version issue — it behaves identically on a CLI matching the server build.
 **Do not set `dir` on `coder_agent`.** The provider deprecated it, and it defaults to `$HOME`, which is
 already `/home/coder`. Setting it only produces warnings on every template push.
 
+**Workspace pods run under gVisor, and the runtime class follows the pool's setting rather than a
+value written into the template.** The
+`workspaces` pool sets `sandbox = "gvisor"`, which `modules/gke` renders as `sandbox_config`, and
+GKE adds its own `sandbox.gke.io/runtime=gvisor` taint and label to the pool's nodes. The template's `runtime_class` variable — `"gvisor"` or `"runc"`,
+required with no default, like `image` — is filled by `task coder:template:push` from the
+`workspace_runtime_class` output, and `task internal:check` reads the live pool with `gcloud` and
+passes `--runtime-class` — not `terraform output`, so it still works after a phased apply. Both find
+the pool by its key, `workspaces`, which `node_pools` validation keeps from being renamed. That
+lookup is **unpiped on purpose**: Task's shell has no `pipefail`, so `describe | tr` swallowed a
+failed lookup into an empty value and left the probe Pending behind the sandbox taint; the `cmd`
+lowercases with `| lower` instead. **Both mismatches fail quietly**: a
+gvisor pod with no gVisor node and a runc pod facing the sandbox taint both sit Pending under a green
+build (`wait_for_rollout = false`), and the `gvisor` RuntimeClass exists cluster-wide whether or not
+any pool uses it, so the API server never rejects either. Three more things are worth knowing:
+
+- **`sandbox_config` is immutable**, so toggling `sandbox` replaces the pool. Stop pod workspaces
+  first, then `coder update` every one after the template push: a workspace stays on the version it
+  was built with, and that version carries the old runtime.
+- **`control` and the provisioner pool are validated to stay unsandboxed.** GKE needs one non-sandbox
+  pool with a node for its addons, and the provisioner chart sets no `runtimeClassName`.
+- **gVisor accepts seccomp and no-new-privileges and ignores them**, which is why the internal probe's
+  restricted security context runs unchanged. `kubectl top` shows no per-container memory on these
+  nodes, and small-file I/O on the home volume is about 3× slower — measured, and the reason the
+  template README sends heavy builds to `gce`. See
+  [§5](docs/ARCHITECTURE.md#workspace-isolation-gke-sandbox).
+
 ### What local validation catches on a template, and what it does not
 
 A change that dropped `preemptible = true` from the GPU template's `scheduling` block passed

@@ -184,7 +184,7 @@ Every pool comes from one `google_container_node_pool` resource driven by `for_e
 | Pool | Machine | Nodes | Taint / label |
 |---|---|---|---|
 | `control` | `e2-standard-4` | static, 1 per zone (3 total) | **no taint** · `coder.com/pool=control` |
-| `workspaces` | `e2-standard-4` | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace` |
+| `workspaces` | `e2-standard-4`, **gVisor** | autoscale 1 to 3, pinned to one zone, `max_pods_per_node: 32` | `workload=workspace:NoSchedule` · `coder.com/pool=workspace`, plus GKE's `sandbox.gke.io/runtime=gvisor` taint and label |
 | `provisioner` (premium only) | `e2-standard-4`, `pd-ssd` | autoscale 0 to 1 per zone | `workload=provisioner:NoSchedule` · `coder.com/pool=provisioner` |
 
 Two constraints are enforced by variable validation, because the provider-level errors are opaque:
@@ -229,6 +229,59 @@ Coder's own floor is three: the [validated architectures](https://coder.com/docs
 There is deliberately **no PodDisruptionBudget**: chart 2.38.7 exposes no value for one, and the `coder.podDisruptionBudget` key that looks like it should work is silently ignored. Adding real protection means a separate `kubernetes_pod_disruption_budget_v1` resource, which is not currently declared.
 
 Workspace pods carry the workspace nodeSelector and toleration, with *preferred* anti-affinity on hostname so workspaces spread rather than pack — a small cost premium for markedly better noisy-neighbour behaviour.
+
+### Workspace isolation: GKE Sandbox
+
+Workspaces run untrusted developer code, so the `workspaces` pool runs it under **GKE Sandbox with gVisor**. A userspace kernel services the pod's system calls, which limits how much of the node's kernel the pod can reach. Inside a workspace, `uname -r` reports `4.19.0-gvisor`.
+
+**How it is wired:**
+- The pool variables take a `sandbox` field, which is null or `"gvisor"`, and `modules/gke` renders it as `sandbox_config`.
+- GKE then adds the `sandbox.gke.io/runtime=gvisor` label and `NoSchedule` taint to the pool's nodes.
+- A pod that sets `runtimeClassName: gvisor` gets the matching toleration and affinity from GKE automatically.
+- The `kubernetes` template sets that field from its `runtime_class` variable, which is `"gvisor"` or `"runc"` and has no default.
+  - `task coder:template:push` fills it from the `workspace_runtime_class` output, so the template follows the pool rather than hardcoding it.
+  - A push that forgets it fails instead of guessing.
+  - Both the output and `task internal:check` find the pool by its key, `workspaces`, and validation keeps that key from being renamed.
+- A mismatch in either direction fails quietly, behind a green build:
+  - A `gvisor` pod with no gVisor node sits Pending. The RuntimeClass exists cluster-wide whether or not any pool uses it, so the API server doesn't reject the pod.
+  - A runc pod doesn't tolerate the sandbox taint, so it also sits Pending.
+
+**Two pools stay on runc, both enforced by validation:**
+- **`control`**: GKE requires one non-sandbox pool with a node, and the managed addons, `coderd` and PostgreSQL live there.
+- **The provisioner pool** (premium only): the provisioner chart sets no `runtimeClassName`, so its pods would never tolerate the sandbox taint.
+
+Neither loses anything by it: `coderd` and the provisioners are trusted first-party workloads, so a sandbox would buy them nothing.
+
+**Toggling the sandbox replaces the pool.** `sandbox_config` is immutable, so changing `sandbox` deletes the `workspaces` pool and recreates it.
+- Stop pod workspaces first.
+- Home volumes survive, because the single-zone pin re-derives the same zone.
+- Run `coder update` on every existing workspace after the template push. A workspace stays on the template version it was built with, so without the update it renders the old runtime and never schedules.
+
+**Measured cost**, on `e2-standard-4`:
+- **CPU:** all four vCPUs stay usable. GKE's docs warn that gVisor nodes may switch off hyper-threading on Intel machine types, but capacity and a 4-way CPU test show it isn't the case here. Parallel work carries roughly 15–20% overhead.
+- **I/O on the home volume:**
+
+| Operation | Slowdown vs runc |
+|---|---|
+| Creating or stat-ing many small files | about 3× |
+| git and pip | 1.2–1.6× |
+| Sequential writes | none |
+
+That is why the template README points heavy builds at `gce`.
+
+**What gVisor rules out inside a workspace:**
+- privileged containers
+- `hostPath` and raw block volumes
+- `kubectl port-forward` (Coder's port forwarding runs over tailnet and is unaffected)
+- sysctls
+- seccomp and AppArmor: they are accepted and ignored, which is why the internal probe's restricted security context still runs
+- `perf`, eBPF and FUSE
+- per-container memory metrics: `kubectl top` shows pod-level memory only
+- host-kernel tooling such as Falco, Tetragon or Container Threat Detection, which cannot observe system calls made inside the sandbox
+
+**Not chosen:**
+- **MicroVM sandboxes**, which give each pod its own Kata VM. They need GKE 1.37 or later and nested virtualisation, which E2 doesn't support.
+- **The Agent Sandbox controller** (`Sandbox`/`SandboxClaim` CRDs). Coder already owns the workspace pod's lifecycle through the template's Deployment.
 
 ---
 
@@ -468,6 +521,7 @@ Workspace pods pull `IfNotPresent` from a tag mirrored into this deployment's Ar
 | Workspace ingress | NetworkPolicy default-deny; workspaces need no inbound ports |
 | Metadata server | Excluded from workspace egress, preventing node service account token theft |
 | RFC1918 egress | Excluded from workspace egress; cluster DNS and the `coder` namespace are allowed explicitly |
+| Workspace kernel isolation | GKE Sandbox (gVisor) on the `workspaces` pool; workspace pods set `runtimeClassName: gvisor` ([§5](#workspace-isolation-gke-sandbox)) |
 | Node identity | Dedicated service account, not the default Compute Engine one |
 | Workload Identity | Enabled cluster-wide; no service account keys |
 | Shielded nodes | Secure boot, integrity monitoring |

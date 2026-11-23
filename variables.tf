@@ -125,7 +125,33 @@ variable "node_pools" {
       value  = string
       effect = string
     })), [])
+
+    # GKE Sandbox runtime for the pool: null for runc, or "gvisor". Immutable
+    # on the node pool, so changing it replaces the pool. Lowercase because it
+    # is also the RuntimeClass name pods ask for.
+    sandbox = optional(string)
   }))
+
+  # Found by this key, not by label: the workspace_runtime_class output the
+  # template push reads and the pool task internal:check describes both name it.
+  # A rename would leave the template on runc while the nodes stay sandboxed.
+  validation {
+    condition     = contains(keys(var.node_pools), "workspaces")
+    error_message = "node_pools must keep a pool named \"workspaces\": the template push and task internal:check look it up by that name."
+  }
+
+  validation {
+    condition     = alltrue([for pool in values(var.node_pools) : pool.sandbox == null || pool.sandbox == "gvisor"])
+    error_message = "A node pool's sandbox must be null or \"gvisor\"."
+  }
+
+  # GKE requires one unsandboxed pool with a node, and its managed addons only
+  # tolerate their own taints -- a sandbox taint on control would leave
+  # kube-dns, metrics-server and coderd itself with nowhere to schedule.
+  validation {
+    condition     = try(var.node_pools["control"].sandbox, null) == null
+    error_message = "The control pool must not be sandboxed: it hosts the GKE managed addons and coderd."
+  }
 
   # Demo lab sizing. node_count is per zone on a regional cluster, so the control
   # pool below is three nodes -- one in each zone. Set node_locations to a single
@@ -185,6 +211,14 @@ variable "node_pools" {
       max_pods     = 32
       labels       = { "coder.com/pool" = "workspace" }
       taints       = [{ key = "workload", value = "workspace", effect = "NO_SCHEDULE" }]
+
+      # Workspaces run untrusted developer code, so gVisor puts a userspace
+      # kernel between it and the node's. GKE adds its own
+      # sandbox.gke.io/runtime=gvisor taint and label; the template asks for
+      # runtimeClassName gvisor, which tolerates both. Measured on this machine
+      # type: all four vCPUs stay usable, and small-file I/O on the home volume
+      # is roughly 3x slower -- heavy builds belong on the VM templates.
+      sandbox = "gvisor"
     }
   }
 }
@@ -291,7 +325,16 @@ variable "provisioner_node_pool" {
       value  = string
       effect = string
     })), [])
+    sandbox = optional(string)
   }))
+
+  # Present only so the type matches node_pools for the merge. The provisioner
+  # chart sets no runtimeClassName, so its pods would not tolerate the sandbox
+  # taint and would sit Pending on a sandboxed pool.
+  validation {
+    condition     = alltrue([for pool in values(var.provisioner_node_pool) : pool.sandbox == null])
+    error_message = "The provisioner pool must not be sandboxed: the provisioner chart sets no runtimeClassName, so its pods would never schedule."
+  }
 
   default = {
     provisioner = {

@@ -38,6 +38,10 @@ remote backend. Nothing is opened to the network to make this work.
 - **The agent talks to coderd inside the cluster.** It connects to coderd's in-cluster Service
   rather than the public URL, so it never goes through a load balancer. Your browser, the CLI and
   the PyCharm link still use the public URL.
+- **The pod runs in a gVisor sandbox.** A userspace kernel sits between your code and the node's,
+  so `uname -r` reports `4.19.0-gvisor`. Privileged containers, `perf`, eBPF and FUSE are out, and
+  creating or stat-ing many small files is roughly three times slower than on a plain container.
+  Large `node_modules` installs and builds of that kind are better on `gce`.
 - **The pod carries no Kubernetes credential.** The service account token is not mounted, and a
   network policy blackholes the node metadata server. Nothing in a workspace needs either.
 - **The image is a pinned tag** mirrored into the deployment's own Artifact Registry, not pulled
