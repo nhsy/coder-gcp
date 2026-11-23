@@ -6,7 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the as-built architecture
 
 This is a **demo lab** build. It follows the architecture's topology but not its sizing: `e2-standard-4` control and workspace nodes, two node pools (three in premium, which adds one for external provisioners), and a lab-sized private-IP Cloud SQL instance — `database_mode` swaps that for an in-cluster PostgreSQL release. Every value is a variable, so the production figures in the architecture remain reachable from the same code.
 
-![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs including a GPU VM shape, all egressing through Cloud NAT](docs/architecture.png)
+![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs including a GPU VM shape, all egressing through Cloud NAT; in-VPC callers resolve the Coder URL through a private zone to a regional internal Gateway, and pod agents dial coderd's in-cluster Service](docs/architecture.png)
 
 The diagram is generated from [`docs/architecture.dot`](docs/architecture.dot) — edit that and re-render rather than editing the PNG. Run it **from the repository root**, since the icon paths are relative to the working directory:
 
@@ -24,7 +24,7 @@ Icons under `docs/icons/` are the official Google Cloud and Kubernetes sets, ven
 | `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
 | `modules/cloudsql` | Private-IP Cloud SQL instance, its Private Service Access peering, database and user. Empty unless `database_mode = "cloudsql"` |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
-| `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager, Cloud Armor, network policies |
+| `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager (global and regional), Cloud Armor, the split-horizon private DNS zone, network policies |
 | `modules/monitoring` | Email notification channel, the Cloud Monitoring alert policies watching `coderd`, and a monthly budget on the project |
 | `charts/coder-prereqs` | Gateway API objects: Gateway, HTTPRoute, GCPBackendPolicy, HealthCheckPolicy, PodMonitoring |
 | `coder-templates/kubernetes` | Workspace-as-pod template, pushed with `task coder:template:push` after `task coder:admin:secrets` and `task coder:init` create the owner account |
@@ -70,10 +70,10 @@ Three things to expect on a first run:
 - **The registrar step is the only part that is not Terraform's.** `task all` polls five minutes
   for the delegation; register inside that window and it carries on, otherwise it stops there and
   you run it again.
-- **`armor:wait`, its last gating step, can still go red over a good apply** while the certificate is still
-  issuing — 15–30 minutes here, up to a few hours per Google. Re-run `task armor:check` before
-  reading it as a failure: 000 means the certificate is still coming, 403 means the allowlist is
-  genuinely wrong.
+- **`internal:wait` and `gateway:wait`, its last gating steps, can still go red over a good apply** while
+  a certificate is still issuing — 15–30 minutes here, up to a few hours per Google. Re-run
+  `task internal:check` or `task gateway:check` before reading it as a failure; each says which layer
+  is not there yet.
 - **`task bootstrap` is separate** (it is `coder:bootstrap`, aliased) because `task all` leaves a
   deployment with no users, and it needs DNS, TLS and a healthy load balancer that the apply does
   not wait for.
@@ -202,7 +202,7 @@ Premium also moves every build out of `coderd` onto external provisioner pods on
 
 ## Requirements
 
-`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails on the first four. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on two waits, `pod:wait` and `armor:wait`, that do, so without it the run fails straight after a successful apply. Premium bootstrap also needs `jq`.
+`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails on the first four. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on two waits, `pod:wait` and `internal:wait`, that do, so without it the run fails straight after a successful apply. `kubectl` also needs gcloud's `gke-gcloud-auth-plugin` component (`gcloud components install gke-gcloud-auth-plugin`) to authenticate to GKE; without it every `kubectl` call fails the same way. Premium bootstrap also needs `jq`.
 
 Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the final waits of `task all`, by the operational tasks and by `coder:license` in premium, `jq` by `coder:license` in premium, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
 

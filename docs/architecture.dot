@@ -78,11 +78,11 @@ digraph coder_on_gke {
 
       armor [fillcolor = "#EAF2FE" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/gcp/armor.png"/></TD>
-        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Cloud Armor</B><BR/><FONT POINT-SIZE="8.5">default deny<BR/>allowlist: operator + NAT IPs</FONT></TD></TR></TABLE>>]
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Cloud Armor</B><BR/><FONT POINT-SIZE="8.5">default deny<BR/>allowlist: operator IP only</FONT></TD></TR></TABLE>>]
 
       certmgr [fillcolor = "#EAF2FE" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/gcp/certificate-manager.png"/></TD>
-        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Certificate Manager</B><BR/><FONT POINT-SIZE="8.5">wildcard cert · DNS auth</FONT></TD></TR></TABLE>>]
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>Certificate Manager</B><BR/><FONT POINT-SIZE="8.5">global + regional wildcard certs</FONT></TD></TR></TABLE>>]
       { rank = same; dns; armor; certmgr }
       dns -> armor [style = invis]
       armor -> certmgr [style = invis]
@@ -112,6 +112,13 @@ digraph coder_on_gke {
         gateway [fillcolor = "#E8F5EA" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/ing.png"/></TD>
           <TD ALIGN="LEFT" BALIGN="LEFT"><B>Gateway</B><BR/><FONT POINT-SIZE="8.5">+ HTTPRoute</FONT></TD></TR></TABLE>>]
+
+        // The internal half of split horizon: a regional internal ALB in front
+        // of the same coderd, through its own Service. In-VPC callers resolve
+        // the Coder names here through the private zone.
+        igateway [fillcolor = "#E8F5EA" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+          <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/k8s/ing.png"/></TD>
+          <TD ALIGN="LEFT" BALIGN="LEFT"><B>internal Gateway</B><BR/><FONT POINT-SIZE="8.5">gke-l7-rilb · regional cert<BR/>no Cloud Armor</FONT></TD></TR></TABLE>>]
 
         coderd [fillcolor = "#CEEAD6" penwidth = 1.8 color = "#34A853" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
           <TR><TD FIXEDSIZE="TRUE" WIDTH="30" HEIGHT="30"><IMG SCALE="TRUE" SRC="docs/icons/k8s/deploy.png"/></TD>
@@ -235,8 +242,12 @@ digraph coder_on_gke {
       sql [fillcolor = "#FFFFFF" color = "#5F6B7A" style = "filled,rounded,dashed" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
         <TR><TD ALIGN="LEFT" BALIGN="LEFT"><B>Cloud SQL</B><BR/><FONT POINT-SIZE="8.5">private IP only · no public address<BR/>Private Service Access peering<BR/>database_mode = cloudsql</FONT></TD></TR></TABLE>>]
 
-      hairpin [
-        label     = "in-cluster calls to the public URL hairpin\nout via these NAT IPs and back through\nCloud Armor — hence the allowlist"
+      pzone [fillcolor = "#FFFFFF" label = <<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="3">
+        <TR><TD FIXEDSIZE="TRUE" WIDTH="28" HEIGHT="28"><IMG SCALE="TRUE" SRC="docs/icons/gcp/dns.png"/></TD>
+        <TD ALIGN="LEFT" BALIGN="LEFT"><B>private DNS zone</B><BR/><FONT POINT-SIZE="8.5">same name, VPC only<BR/>apex + * → internal Gateway</FONT></TD></TR></TABLE>>]
+
+      splitnote [
+        label     = "split horizon: nothing in the VPC reaches the\npublic load balancer, so the NAT IPs are not\non the Cloud Armor allowlist"
         shape     = note
         fillcolor = "#FEF7E0"
         color     = "#F9AB00"
@@ -253,6 +264,7 @@ digraph coder_on_gke {
   armor -> alb [label = "  policy", style = dashed]
   alb -> gateway [label = "  443"]
   gateway -> coderd [label = "  Service \"coder\""]
+  igateway -> coderd [label = "  Service\n  \"coder-internal\""]
 
   // rank guides -- ingress and GKE stack; gce and shared services
   // sit side by side on the rank below. Pull both from postgres so neither
@@ -266,7 +278,7 @@ digraph coder_on_gke {
 
   prov -> coderd [label = "  PSK", style = dashed]
   coderd -> ws1 [label = "  provision", style = dashed]
-  ws1 -> coderd [label = "  agent dials out\n  (no inbound ports)"]
+  ws1 -> coderd [label = "  agent dials the in-cluster\n  Service (no inbound ports)"]
   ws2 -> coderd [style = dashed]
   coderd -> vm [label = "  provision", style = dashed]
   coderd -> gpuvm [style = dashed]
@@ -276,7 +288,9 @@ digraph coder_on_gke {
 
   ws2 -> ar [label = "  image pull\n  pinned tag · IfNotPresent"]
   ws2 -> nat [label = "  egress"]
-  vm -> nat [label = "  agent registration", constraint = false]
-  gpuvm -> nat [constraint = false]
-  nat -> hairpin [style = dotted, arrowhead = none, color = "#F9AB00"]
+  vm -> igateway [label = "  agent registration\n  (private zone)", constraint = false]
+  gpuvm -> igateway [constraint = false]
+  vm -> nat [label = "  egress", constraint = false]
+  pzone -> igateway [label = "  A record", style = dashed, constraint = false]
+  nat -> splitnote [style = dotted, arrowhead = none, color = "#F9AB00"]
 }
