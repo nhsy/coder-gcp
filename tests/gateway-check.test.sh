@@ -83,6 +83,7 @@ STUB_A=203.0.113.10 STUB_CODE=502 run single-shot 1 "not serving correctly" 5 "$
 
 # A terraform flag passed through by mistake is rejected, not ignored.
 run stray-flag 1 "Unknown argument" 5 "${DOMAIN}" -auto-approve
+run stray-flag-after-wait 1 "Unknown argument: -auto-approve" 5 "${DOMAIN}" --wait 900 -auto-approve
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "${failures} case(s) failed."

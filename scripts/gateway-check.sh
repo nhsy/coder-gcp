@@ -172,8 +172,9 @@ check_once() {
   # not say which resolver failed or that the deployment is fine.
   if ((stale)); then
     echo "Resolves publicly but not on this machine -- a stale local resolver cache," >&2
-    echo "not the deployment. On macOS:" >&2
-    echo "  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder" >&2
+    echo "not the deployment. Flush it:" >&2
+    echo "  macOS:  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder" >&2
+    echo "  Linux:  resolvectl flush-caches   (systemd-resolved)" >&2
     echo >&2
   fi
 
@@ -231,6 +232,11 @@ main() {
   if [[ $# -gt 0 ]]; then
     if [[ "$1" != "--wait" ]]; then
       echo "Unknown argument: $1" >&2
+      usage
+      exit 1
+    fi
+    if [[ $# -gt 2 ]]; then
+      echo "Unknown argument: $3" >&2
       usage
       exit 1
     fi

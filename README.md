@@ -13,7 +13,7 @@ This is a **demo lab** build. It follows the architecture's topology but not its
 | Path | Purpose |
 |---|---|
 | `modules/prereqs` | Project APIs, public DNS zone, Artifact Registry, service accounts, Secret Manager |
-| `modules/network` | VPC, subnets with pod/service secondary ranges, proxy subnet, Cloud NAT with static IPs |
+| `modules/network` | VPC, subnets with pod/service secondary ranges, regional proxy-only subnet, the internal Gateway's reserved address, Cloud NAT with static IPs |
 | `modules/cloudsql` | Private-IP Cloud SQL instance, its Private Service Access peering, database and user. Empty unless `database_mode = "cloudsql"` |
 | `modules/gke` | Regional GKE Standard cluster, node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager (global and regional), Cloud Armor, the split-horizon private DNS zone, network policies |
@@ -197,8 +197,6 @@ Premium also moves every build out of `coderd` onto external provisioner pods on
 `task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails on the first four. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on two waits, `pod:wait` and `internal:wait`, that do, so without it the run fails straight after a successful apply. `kubectl` also needs gcloud's `gke-gcloud-auth-plugin` component (`gcloud components install gke-gcloud-auth-plugin`) to authenticate to GKE; without it every `kubectl` call fails the same way. Premium bootstrap also needs `jq`.
 
 Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the final waits of `task all`, by the operational tasks and by `coder:license` in premium, `jq` by `coder:license` in premium, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
-
-[Graphviz](https://graphviz.org) is optional and needed only to regenerate the architecture diagram; the rendered PNG is committed, so nothing in the apply depends on it.
 
 The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap, template pushes and workspace creation. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
 

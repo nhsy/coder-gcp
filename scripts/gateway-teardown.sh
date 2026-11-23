@@ -87,6 +87,10 @@ regional_gateway_backends() {
     return 1
   fi
 
+  # Every regional gkegw1-* in the project, not just this deployment's: the
+  # controller's names carry no deployment id. Fine for one deployment per
+  # project and region, which is what this lab builds; a second cluster's
+  # internal Gateway in the same region would hold the wait until it times out.
   grep -E '^gkegw1-' <<<"${listed}" || true
 }
 

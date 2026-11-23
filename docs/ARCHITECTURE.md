@@ -10,7 +10,7 @@ This documents what the Terraform actually creates. It derives from a target-sta
 
 A single Google Cloud project hosts a regional GKE Standard cluster. The Coder control plane (`coderd`) runs as a Deployment on a static node pool; developer workspaces run as pods on a separate autoscaling pool that keeps one warm node. PostgreSQL is an in-cluster Helm release by default, or a private-IP Cloud SQL instance with `database_mode = "cloudsql"` — which the example tfvars selects. Traffic enters through a global external Application Load Balancer configured via Gateway API, protected by Cloud Armor and terminated with a Certificate Manager wildcard certificate.
 
-![Architecture: developer traffic enters through Cloud DNS and a global external ALB fronted by Cloud Armor, reaches coderd via Gateway API on the control node pool, and workspaces run as pods on an autoscaling pool or as off-cluster GCE VMs, all egressing through Cloud NAT](architecture.png)
+![Architecture: developer traffic enters through a global external load balancer fronted by Cloud Armor; in-VPC callers reach coderd through a regional internal load balancer via a private DNS zone, and pod workspace agents dial coderd's in-cluster Service; workspaces run as pods or as off-cluster VM and GPU instances, with Cloud NAT for outbound internet traffic](architecture.png)
 
 Rendered from [`architecture.svg`](architecture.svg) — see the [README](../README.md#coder-on-gke) for the render command.
 
@@ -87,7 +87,15 @@ The internal load balancer is a second Gateway in `charts/coder-prereqs`, class 
 - **A reserved `SHARED_LOADBALANCER_VIP`** in the node subnet (`modules/network`), so the private zone can point at a stable address.
 - **A proxy-only subnet** (`REGIONAL_MANAGED_PROXY`). Every request reaches `coderd` from that range, so it is trusted for `X-Forwarded-For` and allowed by the `coderd-ingress` NetworkPolicy. The Gateway controller creates the matching `gkegw1-l7-<network>-<region>` firewall rule itself.
 
-**Pod workspaces skip the load balancer for the agent connection altogether.** The `kubernetes` template rewrites the access URL in the agent's bootstrap script to `http://coder.coder.svc.cluster.local`, which moves both the binary download and `CODER_AGENT_URL`. It is a `replace()` with a precondition rather than `provider "coder" { url }`, because the provider setting also changes `data.coder_workspace.me.access_url`, which the JetBrains module puts in the link a user's laptop opens. That hop is plain HTTP; the `coderd-ingress` NetworkPolicy bounds who can reach port 8080 — the workspaces and `coder` namespaces, the proxy-only subnet, and Google's health-check and front-end ranges — and in-transit encryption between nodes is a separate decision. DERP still uses the access URL's hostname from the DERP map, so a pod's relay traffic goes to the internal Gateway, which is why `workspace-egress` admits the internal address on 443 despite its RFC1918 exception.
+**Pod workspaces skip the load balancer for the agent connection altogether.** The `kubernetes` template rewrites the access URL in the agent's bootstrap script to `http://coder.<namespace>.svc.cluster.local` — `var.coder_namespace`, which `task coder:template:push` fills from the Taskfile's `NAMESPACE` — which moves both the binary download and `CODER_AGENT_URL`. It is a `replace()` with a precondition rather than `provider "coder" { url }`, because the provider setting also changes `data.coder_workspace.me.access_url`, which the JetBrains module puts in the link a user's laptop opens. That hop is plain HTTP; the `coderd-ingress` NetworkPolicy bounds who can reach port 8080 — the workspaces and `coder` namespaces, the proxy-only subnet, and Google's health-check and front-end ranges — and in-transit encryption between nodes is a separate decision. DERP still uses the access URL's hostname from the DERP map, so a pod's relay traffic goes to the internal Gateway, which is why `workspace-egress` admits the internal address on 443 despite its RFC1918 exception.
+
+**Upgrading a deployment built before split horizon cuts in-VPC callers off for a while.** One apply drops the NAT addresses from Cloud Armor and creates the private records, and the records do not wait for the regional certificate. Running agents and `gce` VMs therefore get 403 from the public load balancer until the records exist, then fail TLS at the internal Gateway until the certificate is `ACTIVE` — 15–30 minutes here. A fresh build has no running callers and is unaffected. To upgrade in place without the gap, issue the certificate first:
+
+```bash
+task tf:apply -- -target=module.k8s.google_certificate_manager_certificate.internal
+task cert:status        # wait for the regional certificate to show ACTIVE
+task tf:apply
+```
 
 ### Static NAT addresses
 

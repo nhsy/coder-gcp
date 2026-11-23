@@ -109,7 +109,7 @@ spec:
       effect: NoSchedule
   containers:
     - name: curl
-      image: curlimages/curl:latest
+      image: curlimages/curl:8.23.0
       args: ["-sS", "-o", "/dev/null", "-w", "%{remote_ip} %{http_code}\\n", "--max-time", "30", "${url}/healthz"]
       securityContext:
         allowPrivilegeEscalation: false

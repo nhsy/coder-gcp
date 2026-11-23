@@ -67,9 +67,11 @@ locals {
   # the Deployment fails the build if it ever stops matching, rather than
   # silently putting agents back on the load balancer.
   #
-  # Hardcoded like coder-workspace-ssd below: the template is pushed on its own
-  # and has no view of modules/k8s. The chart's Service listens on 80.
-  agent_url         = "http://coder.coder.svc.cluster.local"
+  # The template is pushed on its own and has no view of modules/k8s, so the
+  # namespace comes in as a variable that task coder:template:push fills from
+  # the Taskfile's NAMESPACE. The chart's Service is named coder and listens
+  # on 80.
+  agent_url         = "http://coder.${var.coder_namespace}.svc.cluster.local"
   agent_init_script = replace(coder_agent.main.init_script, trimsuffix(data.coder_workspace.me.access_url, "/"), local.agent_url)
 
   # Attribution, so that `kubectl get pvc -L com.coder.workspace.name` answers
@@ -94,6 +96,20 @@ variable "namespace" {
   description = "Namespace workspace pods are created in"
   type        = string
   default     = "coder-workspaces"
+}
+
+# Where coderd's Service lives, for the in-cluster agent URL above. Must match
+# var.namespace in modules/k8s; otherwise agents dial a Service that does not
+# exist, and the precondition cannot tell, since the rewrite itself succeeds.
+variable "coder_namespace" {
+  description = "Namespace coderd runs in; pod agents connect to its in-cluster Service"
+  type        = string
+  default     = "coder"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", var.coder_namespace))
+    error_message = "coder_namespace must be a valid Kubernetes namespace name (RFC 1123 label)."
+  }
 }
 
 # Required, with no default, for the same reason subnetwork and service_account

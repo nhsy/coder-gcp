@@ -770,6 +770,8 @@ tasks:
       coder templates push {{.TEMPLATE_NAME}}
       --directory {{.TEMPLATE_DIR}}
       --variable image={{.REGISTRY}}/{{base .WORKSPACE_IMAGE}}:{{.WORKSPACE_IMAGE_TAG}}
+      --variable namespace={{.WORKSPACE_NAMESPACE}}
+      --variable coder_namespace={{.NAMESPACE}}
       {{.CLI_ARGS}}
 
   image:mirror:
