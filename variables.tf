@@ -68,7 +68,7 @@ variable "gke_services_cidr" {
 }
 
 variable "proxy_subnet_cidr" {
-  description = "CIDR range for the proxy-only subnet used by the external Application Load Balancer"
+  description = "CIDR range for the REGIONAL_MANAGED_PROXY subnet used by the regional internal Application Load Balancer behind the internal Gateway"
   type        = string
   default     = "10.66.0.0/23"
 }

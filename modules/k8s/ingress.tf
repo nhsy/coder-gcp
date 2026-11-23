@@ -5,12 +5,11 @@ locals {
 ###
 # Cloud Armor.
 #
-# The allowlist deliberately includes the Cloud NAT egress addresses as well as
-# the operator IP. coderd and every workspace agent dial the public
-# CODER_ACCESS_URL, so that traffic leaves the VPC through NAT and re-enters
-# through the load balancer -- it is not a loopback, and Cloud Armor sees the
-# NAT address as the source. Omitting it produces a deployment that looks
-# healthy in a browser while agents silently fail to register.
+# Fronts the external Gateway only. In-VPC callers of CODER_ACCESS_URL --
+# coderd's own checks, workspace VMs, anything inside a pod workspace -- resolve
+# it through the private zone (internal-dns.tf) to the internal Gateway, which
+# has no Cloud Armor, and pod agents dial the in-cluster Service directly. So
+# no agent traffic reaches this policy from the Cloud NAT addresses any more.
 ###
 resource "google_compute_security_policy" "default" {
   count = var.create && var.cloud_armour_enabled ? 1 : 0
@@ -111,6 +110,18 @@ resource "helm_release" "coder_prereqs" {
     {
       name  = "serviceName"
       value = "coder"
+    },
+    {
+      name  = "internal.gatewayName"
+      value = var.internal_gateway_name
+    },
+    {
+      name  = "internal.addressName"
+      value = var.internal_lb_ip_address_name
+    },
+    {
+      name  = "internal.certificateName"
+      value = google_certificate_manager_certificate.internal[0].name
     },
   ]
 }

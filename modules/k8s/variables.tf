@@ -47,6 +47,35 @@ variable "lb_ip_address_name" {
   type = string
 }
 
+variable "region" {
+  type = string
+}
+
+# The VPC the private zone is visible to.
+variable "network_self_link" {
+  type = string
+}
+
+# Reserved in modules/network; the internal Gateway takes it by name and the
+# private zone's records point at the address.
+variable "internal_lb_ip_address_name" {
+  type = string
+}
+
+variable "internal_lb_ip_address" {
+  type = string
+}
+
+# Source of every request arriving through the internal load balancer.
+variable "proxy_subnet_cidrs" {
+  type = list(string)
+}
+
+variable "internal_gateway_name" {
+  type    = string
+  default = "coder-internal"
+}
+
 variable "coder_chart_version" {
   type = string
 }

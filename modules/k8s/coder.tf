@@ -20,15 +20,16 @@ resource "helm_release" "coder" {
 
   values = [
     templatefile("${path.module}/templates/coder_values.tftpl", {
-      replicas             = var.coder_replicas
-      cpu_request          = var.coder_resources.cpu_request
-      cpu_limit            = var.coder_resources.cpu_limit
-      memory               = var.coder_resources.memory
-      service_account_name = kubernetes_service_account_v1.coder[0].metadata[0].name
-      access_url           = var.coder_url
-      wildcard_access_url  = var.coder_wildcard_fqdn
-      db_secret_name       = kubernetes_secret_v1.coder_db_url[0].metadata[0].name
-      workspace_namespace  = kubernetes_namespace_v1.workspaces[0].metadata[0].name
+      replicas              = var.coder_replicas
+      cpu_request           = var.coder_resources.cpu_request
+      cpu_limit             = var.coder_resources.cpu_limit
+      memory                = var.coder_resources.memory
+      service_account_name  = kubernetes_service_account_v1.coder[0].metadata[0].name
+      access_url            = var.coder_url
+      wildcard_access_url   = var.coder_wildcard_fqdn
+      proxy_trusted_origins = join(",", concat(["130.211.0.0/22", "35.191.0.0/16"], var.proxy_subnet_cidrs))
+      db_secret_name        = kubernetes_secret_v1.coder_db_url[0].metadata[0].name
+      workspace_namespace   = kubernetes_namespace_v1.workspaces[0].metadata[0].name
 
       # Zero in premium, where the PSK lets the external provisioners register.
       provisioner_daemons         = var.coder_provisioner_daemons

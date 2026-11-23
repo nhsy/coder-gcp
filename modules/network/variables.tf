@@ -76,3 +76,13 @@ variable "nat_ip_count" {
 variable "master_ipv4_cidr_block" {
   type = string
 }
+
+# Key into var.subnets for the subnet the internal Gateway's address comes from.
+variable "internal_lb_subnet" {
+  type = string
+
+  validation {
+    condition     = contains(keys(var.subnets), var.internal_lb_subnet)
+    error_message = "internal_lb_subnet must name a key of var.subnets."
+  }
+}

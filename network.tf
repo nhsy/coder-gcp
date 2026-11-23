@@ -33,10 +33,9 @@ module "network" {
     # no external IP, so without it every *.googleapis.com call would leave
     # through Cloud NAT and return over the public internet, burning NAT port
     # allocations that the GKE nodes and every workspace pod also draw on. It
-    # does not cover the Coder agent's own registration: the Coder URL resolves
-    # to the load balancer's public address, so that still hairpins out through
-    # NAT and back past Cloud Armor, which is why the NAT addresses have to stay
-    # on the allowlist.
+    # does not cover the Coder agent's own registration either way: inside the
+    # VPC the Coder URL resolves, through the private zone in modules/k8s, to
+    # the regional internal load balancer, so agents never touch NAT at all.
     workspace = {
       subnet_name               = local.workspace_subnet_name
       subnet_cidr               = var.workspace_subnet_cidr
@@ -48,14 +47,24 @@ module "network" {
       subnet_flow_logs_metadata = "INCLUDE_ALL_METADATA"
     }
 
+    # Envoy proxies of the regional internal Application Load Balancer behind
+    # the internal Gateway. REGIONAL_MANAGED_PROXY, not GLOBAL_MANAGED_PROXY:
+    # the global external load balancer is GFE-based and uses no proxy-only
+    # subnet, and GLOBAL_MANAGED_PROXY serves only cross-region internal ones.
+    # coderd sees every internal request arrive from this range, which is why it
+    # is trusted for X-Forwarded-For and allowed by the coderd NetworkPolicy.
     proxy = {
       subnet_name   = local.proxy_subnet_name
       subnet_cidr   = var.proxy_subnet_cidr
       subnet_region = var.region
-      purpose       = "GLOBAL_MANAGED_PROXY"
+      purpose       = "REGIONAL_MANAGED_PROXY"
       role          = "ACTIVE"
     }
   }
+
+  # The internal Gateway's address is allocated from the node subnet, which is
+  # what a SHARED_LOADBALANCER_VIP for gke-l7-rilb requires.
+  internal_lb_subnet = "gke"
 
   depends_on = [module.prereqs]
 }

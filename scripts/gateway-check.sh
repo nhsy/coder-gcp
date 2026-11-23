@@ -2,13 +2,13 @@
 #
 # Probe the public Coder endpoint from this machine.
 #
-# This is the outside-in counterpart to armor-check.sh. That one proves the
-# Cloud NAT hairpin is allowlisted by curling from inside the cluster; this one
-# proves the path an operator or user actually takes: public DNS -> the global
-# load balancer -> Cloud Armor's management-IP allowlist -> the Gateway's
-# HTTPRoute -> coderd. A failure here and a pass there means the allowlist has
-# the NAT addresses but not your current management IP, which is easy to hit
-# because data.http.management_ip is only re-read at plan time.
+# This is the outside-in counterpart to internal-check.sh. That one proves
+# in-VPC callers reach coderd through the internal Gateway; this one proves the
+# path an operator or user actually takes: public DNS -> the global load
+# balancer -> Cloud Armor's management-IP allowlist -> the Gateway's HTTPRoute
+# -> coderd. A failure here and a pass there usually means the allowlist lacks
+# your current management IP, which is easy to hit because
+# data.http.management_ip is only re-read at plan time.
 #
 # The apex and the wildcard are both checked. They are separate Gateway
 # listeners sharing one certificate, and workspace apps are served off the

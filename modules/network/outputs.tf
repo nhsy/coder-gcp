@@ -25,3 +25,15 @@ output "nat_ip_addresses" {
 output "router_name" {
   value = google_compute_router.router.name
 }
+
+output "internal_lb_ip_address_name" {
+  value = google_compute_address.internal_lb.name
+}
+
+output "internal_lb_ip_address" {
+  value = google_compute_address.internal_lb.address
+}
+
+output "proxy_subnet_cidrs" {
+  value = [for s in google_compute_subnetwork.subnetwork : s.ip_cidr_range if s.purpose == "REGIONAL_MANAGED_PROXY"]
+}

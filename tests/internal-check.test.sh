@@ -1,0 +1,89 @@
+#!/bin/bash
+#
+# Tests for scripts/internal-check.sh, against a stub kubectl.
+#
+# What these pin: a pass needs both the internal address and a 200, and each
+# way of missing one is reported as its own fault -- above all a connection to
+# any other address, which means in-VPC traffic is still going public even
+# though /healthz answered 200.
+#
+# No cluster is contacted. The stub answers from environment variables.
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT
+readonly SCRIPT="${ROOT}/scripts/internal-check.sh"
+readonly URL="https://coder.example.com"
+readonly VIP="10.64.0.50"
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+# STUB_NS_RC: exit status of `get namespace` (non-zero = cluster unreachable)
+# STUB_RESULT: the probe pod's last log line, "<remote-ip> <http-code>"
+mkdir -p "${work}/bin"
+cat >"${work}/bin/kubectl" <<'STUB'
+#!/bin/bash
+echo "$*" >>"${STUB_LOG}"
+case "$*" in
+  "get namespace"*) exit "${STUB_NS_RC:-0}" ;;
+  "get pod"*"jsonpath"*) echo "Succeeded" ;;
+  "get pod"*) exit 1 ;;
+  "apply"*) cat >/dev/null ;;
+  "logs"*) [[ -n "${STUB_RESULT:-}" ]] && echo "${STUB_RESULT}" ;;
+esac
+exit 0
+STUB
+chmod +x "${work}/bin/kubectl"
+
+failures=0
+
+# run <name> <expected-rc> <expected-output-pattern|-> <script args...>
+run() {
+  local name="$1" want_rc="$2" want_out="$3"
+  shift 3
+  export STUB_LOG="${work}/${name}.log"
+  : >"${STUB_LOG}"
+  local rc=0
+  PATH="${work}/bin:${PATH}" "${SCRIPT}" "$@" >"${work}/${name}.out" 2>&1 || rc=$?
+  if [[ "${rc}" -ne "${want_rc}" ]]; then
+    echo "FAIL ${name}: exit ${rc}, expected ${want_rc}"
+    sed 's/^/  | /' "${work}/${name}.out"
+    failures=$((failures + 1))
+    return
+  fi
+  if [[ "${want_out}" != "-" ]] && ! grep -q -- "${want_out}" "${work}/${name}.out"; then
+    echo "FAIL ${name}: output does not match '${want_out}'"
+    sed 's/^/  | /' "${work}/${name}.out"
+    failures=$((failures + 1))
+    return
+  fi
+  echo "ok   ${name}"
+}
+
+STUB_RESULT="${VIP} 200" run pass 0 "through the internal Gateway at ${VIP}" "${URL}" "${VIP}"
+
+# The case the check exists for: healthy, but over the public path.
+STUB_RESULT="34.120.1.2 200" run resolved-public 1 "not the internal Gateway" "${URL}" "${VIP}"
+
+STUB_RESULT="${VIP} 502" run backend-unhealthy 1 "answered 502" "${URL}" "${VIP}"
+STUB_RESULT="${VIP} 000" run tls-failure 1 "TLS or the listener" "${URL}" "${VIP}"
+STUB_RESULT="" run no-response 1 "No response" "${URL}" "${VIP}"
+
+# A wait too short for a retry still probes once and reports the timeout.
+STUB_RESULT="34.120.1.2 200" run wait-times-out 1 "after 1s" "${URL}" "${VIP}" --wait 1
+
+# Fails fast rather than waiting on an unreachable cluster.
+STUB_NS_RC=1 run unreachable 1 "Cannot reach" "${URL}" "${VIP}" --wait 900
+
+# An empty address -- the Taskfile lookup before `task infra` -- is a usage error.
+run no-address 2 "Usage" "${URL}" ""
+
+# A terraform flag passed through by mistake is rejected, not ignored.
+run stray-flag 1 "Unknown argument" "${URL}" "${VIP}" -auto-approve
+
+if [[ "${failures}" -gt 0 ]]; then
+  echo "${failures} case(s) failed."
+  exit 1
+fi

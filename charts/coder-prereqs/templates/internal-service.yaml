@@ -1,0 +1,18 @@
+# A second Service in front of the same coderd pods, for the internal Gateway
+# alone. GCPBackendPolicy and HealthCheckPolicy attach to a Service, and the
+# external one carries a global Cloud Armor policy that a regional load
+# balancer cannot take, so the two Gateways cannot share a backend Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.internal.serviceName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- toYaml .Values.coderSelector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.servicePort }}
+      targetPort: http
+      protocol: TCP

@@ -3,6 +3,18 @@ gatewayName: coder
 serviceName: coder
 servicePort: 80
 
+# Pod labels of coderd, as the coder chart's own Service selects them.
+coderSelector:
+  app.kubernetes.io/name: coder
+  app.kubernetes.io/instance: coder
+
+# Regional internal Gateway for in-VPC callers (split-horizon DNS).
+internal:
+  gatewayName: coder-internal
+  serviceName: coder-internal
+  addressName: ""
+  certificateName: ""
+
 fqdn: ""
 wildcardFqdn: ""
 

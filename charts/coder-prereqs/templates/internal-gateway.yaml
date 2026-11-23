@@ -1,0 +1,95 @@
+# Regional internal Application Load Balancer for in-VPC callers. The private
+# DNS zone resolves the Coder names to this address inside the VPC, so agents
+# and coderd's self-checks keep the public URL and TLS hostname without leaving
+# the VPC. No Cloud Armor: it is reachable only from inside the VPC.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.internal.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  gatewayClassName: gke-l7-rilb
+  addresses:
+    - type: NamedAddress
+      value: {{ .Values.internal.addressName | quote }}
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ .Values.fqdn | quote }}
+      tls:
+        mode: Terminate
+        options:
+          networking.gke.io/cert-manager-certs: {{ .Values.internal.certificateName | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https-wildcard
+      protocol: HTTPS
+      port: 443
+      hostname: {{ .Values.wildcardFqdn | quote }}
+      tls:
+        mode: Terminate
+        options:
+          networking.gke.io/cert-manager-certs: {{ .Values.internal.certificateName | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Values.internal.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  parentRefs:
+    - name: {{ .Values.internal.gatewayName }}
+      namespace: {{ .Values.namespace }}
+  hostnames:
+    - {{ .Values.fqdn | quote }}
+    - {{ .Values.wildcardFqdn | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Values.internal.serviceName }}
+          port: {{ .Values.servicePort }}
+---
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ .Values.internal.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.internal.serviceName }}
+  default:
+    # Same long-lived websocket settings as the external path; no
+    # securityPolicy, which a regional backend would need as a regional policy.
+    timeoutSec: {{ .Values.backendTimeoutSec }}
+    connectionDraining:
+      drainingTimeoutSec: {{ .Values.drainingTimeoutSec }}
+    logging:
+      enabled: true
+      sampleRate: 1000000
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ .Values.internal.gatewayName }}
+  namespace: {{ .Values.namespace }}
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.internal.serviceName }}
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        requestPath: {{ .Values.healthCheckPath | quote }}
+        port: {{ .Values.healthCheckPort }}

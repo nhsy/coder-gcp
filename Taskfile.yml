@@ -133,8 +133,8 @@ tasks:
     desc: Terraform checks plus Helm chart rendering
     cmds:
       - task: test
-      - helm lint charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip
-      - helm template coder-prereqs charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip > /dev/null
+      - helm lint charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip --set internal.addressName=ilb --set internal.certificateName=cert
+      - helm template coder-prereqs charts/coder-prereqs --set fqdn=example.com --set wildcardFqdn='*.example.com' --set certificateMapName=map --set lbIpAddressName=ip --set internal.addressName=ilb --set internal.certificateName=cert > /dev/null
       # Shell tests run against stubbed CLIs and touch no cluster or project.
       - for t in tests/*.test.sh; do "$t" || exit 1; done
 
@@ -318,36 +318,32 @@ tasks:
       # The `task k8s` phase remains for running the sequence by hand, where
       # stopping between layers is the point.
       - task: tf:apply
-      # Ahead of armor:wait for the error message rather than for the wait.
-      # armor:check curls the public URL from inside the cluster, so a coderd
-      # that is not serving yet comes back as a 502 and is reported as "the
-      # load balancer or Coder itself may be unhealthy" -- on a task whose name
-      # says Cloud Armor. Failing here instead names the pod.
+      # Ahead of internal:wait for the error message rather than for the wait.
+      # internal:check curls the Coder URL from a pod, so a coderd that is not
+      # serving yet comes back as a 502 through the internal Gateway and reads
+      # as a load balancer fault. Failing here instead names the pod.
       - task: pod:wait
-      # The last step, and the only one here that is not Terraform reaching a
-      # desired state. Everything above returns as soon as the API accepts the
-      # change; the NAT hairpin only works once Cloud Armor has propagated to
-      # the edge, the load balancer is serving and the certificate has issued --
-      # all on their own clocks, and all of them things a workspace needs. So
-      # `task all` is not finished when the apply is: it waits for the path the
-      # agents actually use.
+      # Not Terraform reaching a desired state. Everything above returns as soon
+      # as the API accepts the change; the internal path only works once the
+      # private zone answers, the regional certificate has issued and the
+      # internal load balancer is serving -- all on their own clocks, and all of
+      # them things a workspace agent needs. So `task all` is not finished when
+      # the apply is: it waits for the path the agents actually use.
       #
-      # Fifteen minutes, longer than the five-minute window used elsewhere
-      # because Cloud Armor propagation and load balancer warm-up routinely run
-      # past five on a first build. Still deliberately short of a first
-      # certificate issuance, which takes 15-30 minutes and can run to hours --
-      # a wait long enough to always pass would be long enough to hide a
-      # genuine allowlist fault. A red line here on a cold start means "run
-      # task armor:check again", not "the apply failed".
-      - task: armor:wait
-      # armor:wait proves the path from inside the cluster, which is the one a
-      # workspace agent uses; this proves it from the operator's machine, which
-      # is the one the browser uses. They are different allowlist entries -- the
-      # NAT addresses against the management IP -- so a green armor:wait says
-      # nothing about whether you can reach the dashboard. It shows rather than
-      # asserts: curl without -f exits 0 on a 5xx, so this reports the endpoint
-      # and does not gate on it. It runs only if armor:wait passed; after a red
-      # one, `task gateway:check` is the outside-in check to reach for.
+      # Fifteen minutes, deliberately short of a worst-case certificate
+      # issuance, which takes 15-30 minutes and can run to hours -- a wait long
+      # enough to always pass would be long enough to hide a genuine fault. A
+      # red line here on a cold start means "run task internal:check again",
+      # not "the apply failed"; the check says which layer is not there yet.
+      - task: internal:wait
+      # internal:wait proves the regional certificate and the internal Gateway;
+      # it says nothing about the global certificate, Cloud Armor or the
+      # external load balancer, which is what the browser, the CLI and
+      # `task bootstrap` use. This gates on that path from the operator's
+      # machine, against the management IP, for the same fifteen minutes.
+      - task: gateway:wait
+      # Shows rather than asserts: curl without -f exits 0 on a 5xx, so this
+      # reports the endpoint and does not gate on it.
       - task: curl:check
 
   ###
@@ -394,10 +390,10 @@ tasks:
   # Targeting helm_release.coder_prereqs in a destroy plan already reaches its
   # dependents; helm_release.coder is named for legibility, not necessity.
   gateway:teardown:
-    desc: Uninstall the Coder and Gateway releases and wait for GKE to release the Cloud Armor policy
+    desc: Uninstall the Coder and Gateway releases and wait for GKE to release the Cloud Armor policy and the internal load balancer
     cmds:
       - terraform destroy -var-file={{.TFVARS}} -target=module.k8s.helm_release.coder -target=module.k8s.helm_release.coder_prereqs -auto-approve {{.CLI_ARGS}}
-      - ./scripts/gateway-teardown.sh {{.PROJECT}}
+      - ./scripts/gateway-teardown.sh {{.PROJECT}} --region {{.REGION}}
 
   destroy:
     desc: Destroy everything, innermost layer first
@@ -526,6 +522,10 @@ tasks:
         silent: true
       - cmd: ./scripts/pod-health.sh {{.NAMESPACE}} {{.WORKSPACE_NAMESPACE}}
         ignore_error: true
+      - cmd: echo "== Internal endpoint =="
+        silent: true
+      - cmd: task internal:check
+        ignore_error: true
       - cmd: echo "== Public endpoint =="
         silent: true
       - cmd: task gateway:check
@@ -590,14 +590,19 @@ tasks:
   # Looked up by domain rather than by name. The certificate name carries the
   # random suffix, which is only reachable through `terraform output` and so is
   # absent after a targeted phased apply. `list` returns everything `describe`
-  # does here, and needs no name to get there.
+  # does here, and needs no name to get there. It runs once per location:
+  # global for the external Gateway's certificate, the region for the internal
+  # one's, since `list` without --location shows only global certificates.
   cert:status:
     desc: Certificate Manager state. PROVISIONING usually means DNS delegation is incomplete
     cmd: |
-      out="$(gcloud certificate-manager certificates list \
-        --project {{.PROJECT}} \
-        --filter='managed.domains=({{.DOMAIN}})' \
-        --format='yaml(name,managed.state,managed.domains,managed.authorizationAttemptInfo,expireTime)')"
+      out="$(for loc in global {{.REGION}}; do
+        gcloud certificate-manager certificates list \
+          --project {{.PROJECT}} \
+          --location "${loc}" \
+          --filter='managed.domains=({{.DOMAIN}})' \
+          --format='yaml(name,managed.state,managed.domains,managed.authorizationAttemptInfo,expireTime)'
+      done)"
 
       if [[ -z "${out}" ]]; then
         echo "No certificate for {{.DOMAIN}} in {{.PROJECT}}. It is created by 'task k8s'." >&2
@@ -627,22 +632,49 @@ tasks:
     desc: Wait for the coderd pods to be Ready. Five minutes, then reports what is stuck
     cmd: ./scripts/pod-wait.sh {{.NAMESPACE}} app.kubernetes.io/name=coder
 
-  armor:check:
-    desc: Prove the NAT hairpin path is allowlisted. Expect 200, not 403
-    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}"
+  # The internal Gateway's address, looked up by its name prefix for the same
+  # reason cert:status matches by domain: the name carries the random suffix.
+  # Empty before `task infra`, which the script reports as a usage error.
+  internal:check:
+    desc: "Prove in-VPC callers reach Coder through the internal Gateway. Add -- --vm <workspace> to test from a gce workspace"
+    vars:
+      INTERNAL_IP:
+        sh: >-
+          gcloud compute addresses list --project {{.PROJECT}} --regions {{.REGION}}
+          --filter='name~^coder-ilb-' --format='value(address)' 2>/dev/null || true
+    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{.CLI_ARGS}}
 
-  # The one to run straight after an apply that touched Cloud Armor or the
-  # Gateway. A policy change takes minutes to reach every edge, so a single
-  # check moments after terraform returns is expected to 403 or 000 without
-  # meaning anything. No {{.CLI_ARGS}}, for the reason given on
-  # delegation:check above.
-  armor:wait:
-    desc: Poll the NAT hairpin path for fifteen minutes until Cloud Armor allows it
-    cmd: ./scripts/armor-check.sh "https://{{.DOMAIN}}" --wait 900
+  # The one to run straight after an apply that touched the internal Gateway,
+  # its certificate or the private zone, which all come up on their own
+  # schedule. No {{.CLI_ARGS}}, for the reason given on delegation:check above.
+  internal:wait:
+    desc: Poll the internal path for fifteen minutes until it serves through the internal Gateway
+    vars:
+      INTERNAL_IP:
+        sh: >-
+          gcloud compute addresses list --project {{.PROJECT}} --regions {{.REGION}}
+          --filter='name~^coder-ilb-' --format='value(address)' 2>/dev/null || true
+    cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" --wait 900
 
   gateway:check:
     desc: Curl the public endpoint from here. Proves TLS, routing and the management IP allowlist
     cmd: ./scripts/gateway-check.sh "{{.DOMAIN}}"
+
+  # gateway:check polled for fifteen minutes, for `task all`: the global
+  # certificate and the external load balancer come up on their own schedule,
+  # so a first failure straight after the apply usually means "not yet".
+  gateway:wait:
+    desc: Poll the public endpoint for fifteen minutes until gateway:check passes
+    cmd: |
+      deadline=$((SECONDS + 900))
+      until ./scripts/gateway-check.sh "{{.DOMAIN}}"; do
+        if (( SECONDS + 30 > deadline )); then
+          echo "The public endpoint is still failing after 15 minutes." >&2
+          exit 1
+        fi
+        echo "  not yet -- retrying in 30s"
+        sleep 30
+      done
 
   # gateway:check asserts; this one just shows. Reach for it when a specific
   # path or header is in question rather than the health of the path as a whole.

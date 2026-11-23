@@ -79,7 +79,7 @@ resource "helm_release" "coder_provisioner" {
       psk_secret_name      = kubernetes_secret_v1.provisioner_psk[0].metadata[0].name
 
       # The in-cluster Service, not the public URL: provisioner traffic stays off
-      # the NAT hairpin and Cloud Armor entirely.
+      # every load balancer, as pod workspace agents' does.
       coder_internal_url = "http://coder.${var.namespace}.svc.cluster.local"
     })
   ]

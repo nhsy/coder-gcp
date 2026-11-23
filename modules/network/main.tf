@@ -59,10 +59,10 @@ resource "google_compute_subnetwork" "subnetwork" {
 # Cloud router and NAT gateway.
 #
 # NAT addresses are reserved statically rather than allocated automatically,
-# because they must be referenced downstream: cluster egress hairpins out
-# through NAT and back into the load balancer when in-cluster components dial
-# the public Coder URL, so Cloud Armor and the GKE control plane both have to
-# allowlist them. AUTO_ONLY exposes no stable address to reference.
+# because they are referenced downstream: the GKE control plane and Cloud Armor
+# allowlist them (main.tf). In-VPC callers of the Coder URL no longer hairpin
+# through them -- the URL resolves to the internal load balancer below.
+# AUTO_ONLY exposes no stable address to reference.
 ###
 resource "google_compute_address" "nat" {
   count = var.nat_ip_count
@@ -71,6 +71,22 @@ resource "google_compute_address" "nat" {
   project      = var.project
   region       = var.region
   address_type = "EXTERNAL"
+}
+
+###
+# Internal Gateway address.
+#
+# Reserved here rather than left to the Gateway controller so the private DNS
+# zone in modules/k8s can point at it, and so it survives a Gateway rebuild.
+# SHARED_LOADBALANCER_VIP is what a gke-l7-rilb NamedAddress requires for IPv4.
+###
+resource "google_compute_address" "internal_lb" {
+  name         = "coder-ilb-${var.unique_id}"
+  project      = var.project
+  region       = var.region
+  address_type = "INTERNAL"
+  purpose      = "SHARED_LOADBALANCER_VIP"
+  subnetwork   = google_compute_subnetwork.subnetwork[var.internal_lb_subnet].self_link
 }
 
 resource "google_compute_router" "router" {

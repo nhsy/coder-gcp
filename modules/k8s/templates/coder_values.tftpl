@@ -135,12 +135,14 @@ coder:
     - name: CODER_WILDCARD_ACCESS_URL
       value: "${wildcard_access_url}"
 
-    # Preserve client IPs through the Google load balancer, otherwise the
-    # Coder audit log records the proxy address for every action.
+    # Preserve client IPs through the Google load balancers, otherwise the
+    # Coder audit log records the proxy address for every action. The external
+    # one forwards from the GFE ranges, the internal one from its proxy-only
+    # subnet.
     - name: CODER_PROXY_TRUSTED_HEADERS
       value: "X-Forwarded-For"
     - name: CODER_PROXY_TRUSTED_ORIGINS
-      value: "130.211.0.0/22,35.191.0.0/16"
+      value: "${proxy_trusted_origins}"
 
     # In-process provisioners. External provisionerd needs a Premium licence;
     # setting this to 0 without one queues every build forever. Premium sets it

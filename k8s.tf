@@ -18,6 +18,14 @@ module "k8s" {
   dns_zone_name      = module.prereqs.dns_zone_name
   lb_ip_address_name = module.prereqs.lb_ip_address_name
 
+  # Split horizon: in-VPC callers resolve the Coder name to the internal
+  # Gateway rather than hairpinning through Cloud NAT to the public one.
+  region                      = var.region
+  network_self_link           = module.network.network_self_link
+  internal_lb_ip_address_name = module.network.internal_lb_ip_address_name
+  internal_lb_ip_address      = module.network.internal_lb_ip_address
+  proxy_subnet_cidrs          = module.network.proxy_subnet_cidrs
+
   coder_chart_version    = var.coder_chart_version
   coder_replicas         = local.coder_replicas
   coder_resources        = var.coder_resources
