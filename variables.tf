@@ -147,10 +147,12 @@ variable "node_pools" {
 
   # GKE requires one unsandboxed pool with a node, and its managed addons only
   # tolerate their own taints -- a sandbox taint on control would leave
-  # kube-dns, metrics-server and coderd itself with nowhere to schedule.
+  # kube-dns, metrics-server and coderd itself with nowhere to schedule. The key
+  # is required too: coderd's nodeSelector names it, and a renamed pool would
+  # otherwise slip past the sandbox check.
   validation {
-    condition     = try(var.node_pools["control"].sandbox, null) == null
-    error_message = "The control pool must not be sandboxed: it hosts the GKE managed addons and coderd."
+    condition     = try(var.node_pools["control"].sandbox == null, false)
+    error_message = "node_pools must keep an unsandboxed pool named \"control\": coderd is placed on it by name, and it hosts the GKE managed addons."
   }
 
   # Demo lab sizing. node_count is per zone on a regional cluster, so the control

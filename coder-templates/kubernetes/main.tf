@@ -136,9 +136,13 @@ variable "image" {
 # wait_for_rollout = false reports the build green.
 #
 # Required, with no default, for the reason image is: a default would have to
-# guess the pool's runtime, and a hand-run `coder templates push` that forgot
-# the variable would ship the quiet mismatch above. "runc" rather than an empty
-# string, so an omitted value and a deliberate runc choice cannot look alike.
+# guess the pool's runtime. That only protects the first push, though: coderd
+# carries a variable's value forward from the previous version when a push
+# omits it, so a later hand-run `coder templates push` without it reuses the
+# old runtime and can ship the quiet mismatch above. Push through
+# task coder:template:push, which always passes it. "runc" rather than an
+# empty string, so an omitted value and a deliberate runc choice cannot look
+# alike.
 variable "runtime_class" {
   description = "Runtime for workspace pods: \"gvisor\" when the workspaces pool is sandboxed, \"runc\" otherwise. task coder:template:push supplies it"
   type        = string

@@ -33,7 +33,8 @@
 # probe is retried -- an unreachable cluster fails at once.
 #
 # With --runtime-class gvisor, the probe pod runs under GKE Sandbox, as pod
-# workspaces do when the workspaces pool is sandboxed.
+# workspaces do when the workspaces pool is sandboxed. It has no effect with
+# --vm, which runs curl inside a workspace and creates no pod.
 #
 # Usage: internal-check.sh <coder-url> <internal-ip> [--wait [seconds]] [--vm <workspace>] [--runtime-class gvisor]
 #

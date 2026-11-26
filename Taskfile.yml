@@ -652,11 +652,14 @@ tasks:
       # renamed pool, an expired login -- into an empty value, and the probe
       # would sit Pending behind the sandbox taint until it timed out. The API
       # reports GVISOR; the RuntimeClass is gvisor, so the cmd lowercases it.
+      # Skipped for --vm, which probes over coder ssh and never creates a pod,
+      # so it does not gain a dependency on the cluster lookup.
       RUNTIME_CLASS:
         sh: >-
+          {{if contains "--vm" (print .ARGS " " .CLI_ARGS)}}true{{else}}
           gcloud container node-pools describe workspaces --project {{.PROJECT}} --region {{.REGION}}
           --cluster "$(gcloud container clusters list --project {{.PROJECT}} --region {{.REGION}} --format='value(name)')"
-          --format='value(config.sandboxConfig.type)'
+          --format='value(config.sandboxConfig.type)'{{end}}
     env:
       WORKSPACE_NAMESPACE: "{{.WORKSPACE_NAMESPACE}}"
     cmd: ./scripts/internal-check.sh "https://{{.DOMAIN}}" "{{.INTERNAL_IP}}" {{if .RUNTIME_CLASS}}--runtime-class {{.RUNTIME_CLASS | lower}}{{end}} {{if .ARGS}}{{.ARGS}}{{else}}{{.CLI_ARGS}}{{end}}

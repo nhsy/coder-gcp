@@ -240,7 +240,7 @@ Workspaces run untrusted developer code, so the `workspaces` pool runs it under 
 - A pod that sets `runtimeClassName: gvisor` gets the matching toleration and affinity from GKE automatically.
 - The `kubernetes` template sets that field from its `runtime_class` variable, which is `"gvisor"` or `"runc"` and has no default.
   - `task coder:template:push` fills it from the `workspace_runtime_class` output, so the template follows the pool rather than hardcoding it.
-  - A push that forgets it fails instead of guessing.
+  - Only the first push without it fails. After that coderd carries the previous version's value forward, so a hand-run `coder templates push` that omits it reuses the old runtime. Push through the task, which always passes it.
   - Both the output and `task internal:check` find the pool by its key, `workspaces`, and validation keeps that key from being renamed.
 - A mismatch in either direction fails quietly, behind a green build:
   - A `gvisor` pod with no gVisor node sits Pending. The RuntimeClass exists cluster-wide whether or not any pool uses it, so the API server doesn't reject the pod.
@@ -255,6 +255,7 @@ Neither loses anything by it: `coderd` and the provisioners are trusted first-pa
 **Toggling the sandbox replaces the pool.** `sandbox_config` is immutable, so changing `sandbox` deletes the `workspaces` pool and recreates it.
 - Stop pod workspaces first.
 - Home volumes survive, because the single-zone pin re-derives the same zone.
+- Push the template with `task coder:template:push`, not by hand, so `runtime_class` follows the new pool rather than the last version's value.
 - Run `coder update` on every existing workspace after the template push. A workspace stays on the template version it was built with, so without the update it renders the old runtime and never schedules.
 
 **Measured cost**, on `e2-standard-4`:
@@ -282,7 +283,7 @@ That is why the template README points heavy builds at `gce`.
 
 **Why the web terminal is hidden.** Under gVisor the web terminal draws the prompt and then accepts no input. The agent's reconnecting-PTY loop (`readConnLoop` in `agent/reconnectingpty`, unchanged from v2.38.7 to Coder's `main`) writes each browser message's `data` to the PTY master before it handles any resize. The browser sends a resize-only message as soon as it fits the terminal, so the agent makes a zero-byte write. Linux returns 0 from that write and gVisor blocks for good, which wedges the loop: no keystroke or resize after it is ever read, while output still flows back. This was confirmed with a goroutine dump showing the loop parked in `write(ptm, "", 0)`, and with a three-line Python repro that returns on a Linux kernel and hangs in the workspace. `coder ssh`, VS Code and JetBrains go through the agent's SSH server, which never makes that write, so they are unaffected.
 
-The template therefore sets `display_apps { web_terminal = var.runtime_class != "gvisor" }`, so the button returns by itself on a runc pool. Either upstream fix would let the button come back: Coder skipping empty writes, or gVisor returning 0 as Linux does.
+The template therefore sets `display_apps { web_terminal = var.runtime_class != "gvisor" }`, so the button returns by itself on a runc pool. Hidden is not disabled: the workspace's terminal URL still opens a PTY, which freezes the same way and leaves a stuck shell behind until the workspace restarts. Either upstream fix would let the button come back: Coder skipping empty writes, or gVisor returning 0 as Linux does.
 
 **Not chosen:**
 - **MicroVM sandboxes**, which give each pod its own Kata VM. They need GKE 1.37 or later and nested virtualisation, which E2 doesn't support.

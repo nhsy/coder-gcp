@@ -69,6 +69,13 @@ variable "node_pools" {
     sandbox = optional(string)
   }))
 
+  # upper() below would turn any string into a sandbox_config type, so reject
+  # anything but gvisor here rather than relying on the root's validation.
+  validation {
+    condition     = alltrue([for v in values(var.node_pools) : v.sandbox == null || v.sandbox == "gvisor"])
+    error_message = "A node pool's sandbox must be null or \"gvisor\"."
+  }
+
   # node_count and min_count/max_count are mutually exclusive. Caught here
   # because the provider-level error for setting both is opaque.
   validation {

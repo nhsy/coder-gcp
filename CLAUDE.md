@@ -514,9 +514,14 @@ any pool uses it, so the API server never rejects either. Four more things are w
 
 - **`sandbox_config` is immutable**, so toggling `sandbox` replaces the pool. Stop pod workspaces
   first, then `coder update` every one after the template push: a workspace stays on the version it
-  was built with, and that version carries the old runtime.
+  was built with, and that version carries the old runtime. **Push through the task**: the required
+  `runtime_class` only fails the first push that omits it, because coderd carries a variable's
+  value forward from the previous version, so a hand-run push without it keeps the old runtime.
 - **`control` and the provisioner pool are validated to stay unsandboxed.** GKE needs one non-sandbox
-  pool with a node for its addons, and the provisioner chart sets no `runtimeClassName`.
+  pool with a node for its addons, and the provisioner chart sets no `runtimeClassName`. The
+  `control` key itself is required, like `workspaces`: coderd's nodeSelector names it, and a
+  renamed pool would otherwise slip past the check. `task internal:check -- --vm` skips the pool
+  lookup, since it probes over `coder ssh` and creates no pod.
 - **gVisor accepts seccomp and no-new-privileges and ignores them**, which is why the internal probe's
   restricted security context runs unchanged. `kubectl top` shows no per-container memory on these
   nodes, and small-file I/O on the home volume is about 3× slower — measured, and the reason the
@@ -528,7 +533,8 @@ any pool uses it, so the API server never rejects either. Four more things are w
   = var.runtime_class != "gvisor" }` hides it, so it returns by itself on a runc pool. SSH and the
   IDEs are unaffected. The symptom looks like a network fault and is not one: the websocket stays
   up and output keeps flowing. A goroutine dump from the agent's pprof on `127.0.0.1:6060` shows
-  `readConnLoop` parked in `write(…, 0)`.
+  `readConnLoop` parked in `write(…, 0)`. Hidden is not disabled: the terminal URL still opens a
+  PTY, which freezes the same way and strands a shell until the workspace restarts.
 
 ### What local validation catches on a template, and what it does not
 
