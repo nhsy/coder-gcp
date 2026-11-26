@@ -278,6 +278,11 @@ That is why the template README points heavy builds at `gce`.
 - `perf`, eBPF and FUSE
 - per-container memory metrics: `kubectl top` shows pod-level memory only
 - host-kernel tooling such as Falco, Tetragon or Container Threat Detection, which cannot observe system calls made inside the sandbox
+- Coder's web terminal, which the template hides under gVisor (below)
+
+**Why the web terminal is hidden.** Under gVisor the web terminal draws the prompt and then accepts no input. The agent's reconnecting-PTY loop (`readConnLoop` in `agent/reconnectingpty`, unchanged from v2.38.7 to Coder's `main`) writes each browser message's `data` to the PTY master before it handles any resize. The browser sends a resize-only message as soon as it fits the terminal, so the agent makes a zero-byte write. Linux returns 0 from that write and gVisor blocks for good, which wedges the loop: no keystroke or resize after it is ever read, while output still flows back. This was confirmed with a goroutine dump showing the loop parked in `write(ptm, "", 0)`, and with a three-line Python repro that returns on a Linux kernel and hangs in the workspace. `coder ssh`, VS Code and JetBrains go through the agent's SSH server, which never makes that write, so they are unaffected.
+
+The template therefore sets `display_apps { web_terminal = var.runtime_class != "gvisor" }`, so the button returns by itself on a runc pool. Either upstream fix would let the button come back: Coder skipping empty writes, or gVisor returning 0 as Linux does.
 
 **Not chosen:**
 - **MicroVM sandboxes**, which give each pod its own Kata VM. They need GKE 1.37 or later and nested virtualisation, which E2 doesn't support.

@@ -42,6 +42,8 @@ remote backend. Nothing is opened to the network to make this work.
   so `uname -r` reports `4.19.0-gvisor`. Privileged containers, `perf`, eBPF and FUSE are out, and
   creating or stat-ing many small files is roughly three times slower than on a plain container.
   Large `node_modules` installs and builds of that kind are better on `gce`.
+- **There is no web terminal button.** Under gVisor the browser terminal freezes after drawing
+  the prompt, so it is hidden. Use `coder ssh`, VS Code or PyCharm instead, which all work.
 - **The pod carries no Kubernetes credential.** The service account token is not mounted, and a
   network policy blackholes the node metadata server. Nothing in a workspace needs either.
 - **The image is a pinned tag** mirrored into the deployment's own Artifact Registry, not pulled

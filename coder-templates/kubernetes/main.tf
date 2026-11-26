@@ -225,6 +225,14 @@ resource "coder_agent" "main" {
   # already /home/coder in this image, so setting it only bought a warning. The
   # GCE template omits it for the same reason.
 
+  # No web terminal under gVisor: it freezes after drawing the prompt. The
+  # agent writes every browser message's data to the pty, so a resize-only
+  # message is a zero-byte write to the pty master. Linux returns 0 and gVisor
+  # blocks for good, wedging the input loop. SSH and the IDEs never send one.
+  display_apps {
+    web_terminal = var.runtime_class != "gvisor"
+  }
+
   startup_script = <<-EOT
     set -e
     # Code lives in git: the home volume is convenience, not durable storage.

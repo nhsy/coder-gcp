@@ -510,7 +510,7 @@ failed lookup into an empty value and left the probe Pending behind the sandbox 
 lowercases with `| lower` instead. **Both mismatches fail quietly**: a
 gvisor pod with no gVisor node and a runc pod facing the sandbox taint both sit Pending under a green
 build (`wait_for_rollout = false`), and the `gvisor` RuntimeClass exists cluster-wide whether or not
-any pool uses it, so the API server never rejects either. Three more things are worth knowing:
+any pool uses it, so the API server never rejects either. Four more things are worth knowing:
 
 - **`sandbox_config` is immutable**, so toggling `sandbox` replaces the pool. Stop pod workspaces
   first, then `coder update` every one after the template push: a workspace stays on the version it
@@ -522,6 +522,13 @@ any pool uses it, so the API server never rejects either. Three more things are 
   nodes, and small-file I/O on the home volume is about 3× slower — measured, and the reason the
   template README sends heavy builds to `gce`. See
   [§5](docs/ARCHITECTURE.md#workspace-isolation-gke-sandbox).
+- **The web terminal is hidden under gVisor, because it freezes after the prompt.** The agent writes
+  each browser message's `data` to the PTY master, so a resize-only message is a zero-byte write.
+  Linux returns 0 and gVisor blocks for good, wedging the input loop. `display_apps { web_terminal
+  = var.runtime_class != "gvisor" }` hides it, so it returns by itself on a runc pool. SSH and the
+  IDEs are unaffected. The symptom looks like a network fault and is not one: the websocket stays
+  up and output keeps flowing. A goroutine dump from the agent's pprof on `127.0.0.1:6060` shows
+  `readConnLoop` parked in `write(…, 0)`.
 
 ### What local validation catches on a template, and what it does not
 
