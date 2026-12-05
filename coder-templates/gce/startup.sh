@@ -130,7 +130,7 @@ systemctl enable --now docker.service >/dev/null 2>&1 || true
 # socket until the workspace is stopped and started. Conditional on the
 # membership not already holding, so the reboot case -- where it does -- does not
 # drop every session in a working workspace to fix nothing.
-if getent group docker >/dev/null 2>&1 && ! id -nG "${CODER_USER}" | grep -qw docker; then
+if getent group docker >/dev/null 2>&1 && ! grep -qw docker <<<"$(id -nG "${CODER_USER}")"; then
   usermod -aG docker "${CODER_USER}" || true
   systemctl restart coder-agent.service || true
   echo "### CODER DOCKER: ${CODER_USER} added to the docker group, agent restarted"

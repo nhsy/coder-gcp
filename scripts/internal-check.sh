@@ -249,7 +249,7 @@ main() {
       echo "--vm needs the Coder CLI. Run 'task coder:session' after installing it." >&2
       exit 1
     fi
-    if ! coder whoami 2>/dev/null | grep -qF "running at ${url},"; then
+    if ! grep -qF "running at ${url}," <<<"$(coder whoami 2>/dev/null)"; then
       echo "The Coder CLI is not signed in to ${url}. Run 'task coder:session'." >&2
       exit 1
     fi
