@@ -219,3 +219,7 @@ All are current major versions. `coder/coder` is used by the workspace templates
 **For the root graph the constraint is all there is.** `.terraform.lock.hcl` is gitignored there, so `terraform init` resolves afresh within these ranges on each machine and two machines can land on different patch versions. `terraform version` reports what a given checkout actually resolved, and is the thing to compare when a plan differs for no visible reason.
 
 **The workspace templates are pinned, and their locks are committed.** A template lock ships inside the template version that `coder templates push` uploads, so leaving it untracked would let the pushing machine's filesystem decide what a deployment runs — and a lock recording only that machine's platform fails provider verification on the `linux_amd64` provisioner in-cluster. All three carry `linux_amd64` and `darwin_arm64`; regenerate with `terraform -chdir=coder-templates/<name> providers lock -platform=linux_amd64 -platform=darwin_arm64` and re-push. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#provider-versions).
+
+## License
+
+Apache License 2.0. See [`LICENSE`](LICENSE).
