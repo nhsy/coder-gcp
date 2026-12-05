@@ -1,14 +1,13 @@
 module "network" {
   source = "./modules/network"
 
-  project                = var.project
-  region                 = var.region
-  network_name           = local.network_name
-  unique_id              = module.prereqs.unique_id
-  nat_ip_count           = var.nat_ip_count
-  master_ipv4_cidr_block = var.master_ipv4_cidr_block
-  router_name            = "cr-nat-router-${module.prereqs.unique_id}"
-  router_nat_name        = "rn-nat-gateway-${module.prereqs.unique_id}"
+  project         = var.project
+  region          = var.region
+  network_name    = local.network_name
+  unique_id       = module.prereqs.unique_id
+  nat_ip_count    = var.nat_ip_count
+  router_name     = "cr-nat-router-${module.prereqs.unique_id}"
+  router_nat_name = "rn-nat-gateway-${module.prereqs.unique_id}"
 
   subnets = {
     gke = {

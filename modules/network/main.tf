@@ -111,23 +111,3 @@ resource "google_compute_router_nat" "nat" {
     filter = "ERRORS_ONLY"
   }
 }
-
-###
-# Allow the GKE control plane to reach admission and conversion webhooks on
-# the nodes. Private clusters otherwise fail webhook calls.
-###
-resource "google_compute_firewall" "master_webhooks" {
-  name        = "allow-master-webhooks-${var.unique_id}"
-  project     = var.project
-  network     = google_compute_network.vpc.self_link
-  description = "GKE control plane to node webhook ports"
-  direction   = "INGRESS"
-
-  source_ranges = [var.master_ipv4_cidr_block]
-  target_tags   = ["gke-node"]
-
-  allow {
-    protocol = "tcp"
-    ports    = ["8443", "9443", "15017"]
-  }
-}

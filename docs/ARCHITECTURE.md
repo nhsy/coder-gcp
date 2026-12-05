@@ -118,7 +118,7 @@ They are also the last gating steps of `task all`, which makes the whole sequenc
 
 ### Firewall and policy
 
-A single firewall rule permits the GKE control plane to reach node webhook ports (8443, 9443, 15017); private clusters otherwise fail admission webhook calls. Pod-level rules are handled by Dataplane V2 NetworkPolicy — see [§9](#9-security-posture).
+This stack writes no VPC firewall rules of its own. GKE creates the control-plane-to-node rules for the cluster (443 and 10250; a webhook served on another port would need a rule of its own, targeting the nodes' GKE-generated tag), and the Gateway controller creates the `gkegw1-l7-<network>-<region>` rule for the proxy-only subnet. Pod-level rules are handled by Dataplane V2 NetworkPolicy — see [§9](#9-security-posture).
 
 ---
 
