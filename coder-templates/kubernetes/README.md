@@ -4,8 +4,8 @@ A pod on the cluster's `workspaces` node pool, with a persistent home volume. Th
 choice and suits most work: the pool keeps one warm node, so a start is seconds rather than the
 couple of minutes a VM takes, and `/home/coder` survives a stop.
 
-Reach for `gce` instead when you need something a pod cannot give you — nested virtualisation,
-Docker, kernel work — or `gce-gpu-96gb` when you need a GPU.
+Reach for `gce` instead when you need something a pod cannot give you — Docker,
+kernel work, a whole machine — or `gce-gpu-96gb` when you need a GPU.
 
 ## Parameters
 

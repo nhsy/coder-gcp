@@ -15,9 +15,10 @@ terraform {
 
 provider "coder" {}
 
-# No credentials block. coderd runs the provisioner in-process, so ADC resolves
-# through the GKE metadata server to the coderd service account, which carries
-# the coderWorkspaceCompute custom role created by modules/prereqs.
+# No credentials block. ADC resolves through the GKE metadata server to whichever
+# identity runs the provisioner -- coderd in community, the external provisioner
+# in premium -- and that service account carries the coderWorkspaceCompute
+# custom role created by modules/prereqs.
 provider "google" {
   project = var.project
   region  = var.region
@@ -80,8 +81,8 @@ locals {
   # to be assumed -- the contrast with the GPU template is the useful part.
   #
   # europe-west1 list prices from the Cloud Billing Catalog API, checked
-  # 2026-09-09. Estimates: E2 earns a sustained-use discount of up to 30% that
-  # these do not include, and they exclude egress and snapshots. Price a real
+  # 2026-09-09. Estimates: E2 earns no sustained-use discount, so list price is
+  # what a month costs, and they exclude egress and snapshots. Price a real
   # commitment at https://cloud.google.com/products/calculator instead.
   ###
   # Numbers rather than preformatted strings, so the disk can be added to them
@@ -254,9 +255,9 @@ resource "google_compute_instance" "workspace" {
   network_interface {
     subnetwork = var.subnetwork
     # No access_config, so no external IP. Google API calls go over Private
-    # Google Access; everything else, the agent's connection to the public
-    # Coder URL included, leaves through Cloud NAT -- whose addresses are
-    # already on the Cloud Armor allowlist.
+    # Google Access; other internet traffic leaves through Cloud NAT. The
+    # agent's connection to the Coder URL never leaves the VPC: the private
+    # zone resolves it to the internal Gateway.
   }
 
   # scopes is required by the provider even though the account holds no roles,
@@ -345,8 +346,8 @@ resource "coder_metadata" "workspace" {
 }
 
 ###
-# PyCharm only. The VS Code modules the kubernetes template carries are
-# deliberately absent here: this template exists for work that needs a VM, and
+# PyCharm only, the same single jetbrains module as the kubernetes template:
+# this template exists for work that needs a VM, and
 # a narrower surface means fewer things installing themselves into the boot
 # disk on every start.
 #

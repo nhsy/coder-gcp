@@ -31,10 +31,10 @@ cp environments/dev.tfvars.example \
    environments/dev.tfvars # first: your project, region, domain and owner email
 task setup                 # once per clone: dependency checks and the bootstrap Google APIs
 task prereqs               # APIs, DNS zone, static IP, Artifact Registry, service accounts
-task all                   # everything else, then two health waits
+task all                   # everything else, then three health gates
 task status                # confirm DNS, certificate, Gateway, database, pods and endpoint
 task bootstrap             # owner account, CLI session, workspace image, all three templates
-task ui                    # copy the owner password and open the dashboard
+task ui                    # copy the owner password and open the dashboard (macOS only)
 ```
 
 **Start with the copy.** `environments/dev.tfvars` is gitignored — it names the project, region, DNS
@@ -62,7 +62,7 @@ Three things to expect on a first run:
 - **The registrar step is the only part that is not Terraform's.** `task all` polls five minutes
   for the delegation; register inside that window and it carries on, otherwise it stops there and
   you run it again.
-- **`internal:wait` and `gateway:wait`, its last gating steps, can still go red over a good apply** while
+- **`internal:wait` and `gateway:wait`, its last two gating steps after `pod:wait`, can still go red over a good apply** while
   a certificate is still issuing — 15–30 minutes here, up to a few hours per Google. Re-run
   `task internal:check` or `task gateway:check` before reading it as a failure; each says which layer
   is not there yet.
@@ -78,7 +78,7 @@ second run. Both destroy `module.cloudsql` explicitly before their last step, so
 before the peering it draws its address from — ordering rather than necessity, since the module
 already sets the deletion policies that let the peering go with it.
 
-`task test:ci` is the full verification gate and what CI calls.
+`task test:ci` is the full verification gate, and what a CI job should call; the repository carries no CI configuration.
 
 > **`task clean` deliberately leaves Terraform state alone.** There is no remote backend, so `terraform.tfstate` is the only record of what exists in GCP — deleting it while resources are live orphans them rather than removing them. State deletion lives behind `task clean:state`, which prompts and refuses while the state still manages resources. `task destroy` is what you actually want.
 
@@ -89,7 +89,7 @@ Three, chosen when a workspace is created:
 | Template | Workspace is | For |
 |---|---|---|
 | `kubernetes` | a pod on the `workspaces` node pool, sandboxed with gVisor | most work — fast start on the warm node, home volume persists |
-| `gce` | a GCE VM on its own subnet | what a pod cannot do: nested virtualisation, Docker, kernel work |
+| `gce` | a GCE VM on its own subnet | what a pod cannot do: Docker, kernel work, a whole machine |
 | `gce-gpu-96gb` | the same VM with one NVIDIA RTX PRO 6000 Blackwell | GPU work — training, inference, CUDA |
 
 Each has a README of its own — [`kubernetes`](coder-templates/kubernetes/README.md),
@@ -134,7 +134,7 @@ Blackwell with 96 GB of VRAM — and it is a **demo machine, not somewhere to ke
   dashboard's cost metadata comes from.
 - **It comes with the GPU stack ready**: NVIDIA driver, CUDA and PyTorch from the Deep Learning VM
   image, `nvtop` for watching the card, and Gemma 4 31B pulled into Ollama on first boot. The model
-  pull is 19 GB and runs in the background, so the workspace is usable well before it finishes.
+  pull is ~20 GB and runs in the background, so the workspace is usable well before it finishes.
 
 Spot is also what makes the template work at all on a fresh project: standard GPU capacity needs a
 quota increase, Spot does not. See [§8](docs/ARCHITECTURE.md#8-identity-and-templates) for how
@@ -194,9 +194,9 @@ Premium also moves every build out of `coderd` onto external provisioner pods on
 
 ## Requirements
 
-`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails on the first four. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on two waits, `pod:wait` and `internal:wait`, that do, so without it the run fails straight after a successful apply. `kubectl` also needs gcloud's `gke-gcloud-auth-plugin` component (`gcloud components install gke-gcloud-auth-plugin`) to authenticate to GKE; without it every `kubectl` call fails the same way. Premium bootstrap also needs `jq`.
+`task all` needs Terraform >= 1.10, `gcloud` with application-default credentials, `dig`, [Task](https://taskfile.dev) itself and `kubectl`. `task deps` fails when `terraform`, `gcloud` (or its credentials) or `dig` is missing; the Terraform version floor is enforced by `terraform init`. `kubectl` is reported rather than required, because the apply itself never uses it — but `task all` ends on waits, `pod:wait` and `internal:wait`, that do, so without it the run fails straight after a successful apply. `kubectl` also needs gcloud's `gke-gcloud-auth-plugin` component (`gcloud components install gke-gcloud-auth-plugin`) to authenticate to GKE; without it every `kubectl` call fails the same way. Premium bootstrap also needs `jq`.
 
-Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the final waits of `task all`, by the operational tasks and by `coder:license` in premium, `jq` by `coder:license` in premium, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. `gitleaks` is the exception to the naming: `task lint` needs it on the PATH but `check-tools.sh` does not report on it, because the commit hook is a remote pre-commit repo that installs its own copy.
+Everything else is contributor tooling, reported as absent rather than fatal and each naming the task it blocks. `kubectl` and `helm` are deliberately **not** required: the `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase of the apply shells out to either binary. `kubectl` is needed by the final waits of `task all`, by the operational tasks and by `coder:license` in premium, `jq` by `coder:license` in premium, `helm` by `task test:all`, `git` and `pre-commit` by the commit hooks, and `shellcheck` by `task lint` and by the commit hook of the same name. Three tools are not reported at all: `gitleaks`, which `task lint` needs on the PATH but whose commit hook is a remote pre-commit repo that installs its own copy; `tflint`, which `task lint` and the `terraform_tflint` commit hook both need; and `python3`, used by `task clean:state`.
 
 The [Coder CLI](https://coder.com/docs/install) is an optional extra, needed only by the `coder:` tasks — the owner bootstrap, template pushes and workspace creation. `task deps` reports it as absent rather than failing, because nothing in the infrastructure apply uses it.
 

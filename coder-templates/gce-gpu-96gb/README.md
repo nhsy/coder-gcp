@@ -89,10 +89,10 @@ first few minutes of a *new* workspace:
 | Metric | While starting | Once ready |
 |---|---|---|
 | **GPU Usage** | `driver not ready` | utilisation and VRAM used |
-| **Demo model** | `downloading` | `gemma4:31b ready` |
+| **Demo model** | `downloading (journalctl -u coder-gpu-demo)` | `gemma4:31b ready` |
 
-The model pull is 19 GB and runs in the background, so the workspace is usable well before it
-finishes. It retries if it is interrupted and does not run again once it has succeeded, so stopping
+The model pull is ~20 GB and runs in the background, so the workspace is usable well before it
+finishes. If it is interrupted it retries on the next boot (stop and start the workspace), and it does not run again once it has succeeded, so stopping
 and starting the workspace will not drag it down a second time. `journalctl -u coder-gpu-demo` is
 the log if you want to watch it.
 
@@ -100,9 +100,12 @@ the log if you want to watch it.
 
 ## Good to know
 
-Everything in the [`gce`](../gce/README.md) template applies here too: no external IP, egress through
-Cloud NAT and Private Google Access, an agent that authenticates by instance identity, and a service
-account holding no roles.
+The networking and identity model of the [`gce`](../gce/README.md) template applies here too: no
+external IP, egress through Cloud NAT and Private Google Access, an agent that authenticates by
+instance identity, and a service account holding no roles.
+
+- **Docker is not set up for you.** Unlike `gce`, this template's startup script installs no Docker
+  and does not add `coder` to the `docker` group; the GPU stack reaches the card directly.
 
 - **An unknown `TERM` falls back to `xterm-256color`.** Ghostty and kitty advertise a terminfo entry
   the image does not carry, and `coder ssh` hands it straight to the remote shell, which breaks

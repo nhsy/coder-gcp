@@ -192,8 +192,7 @@ variable "node_pools" {
       #
       # min_count and max_count are PER ZONE, exactly as node_count is. Without
       # node_locations this pool spans all three, so min_count = 1 would mean
-      # three idle e2-standard-4s rather than one -- roughly $300 a month against
-      # $100. Pinning the pool to one zone is what makes the warm node singular.
+      # three idle e2-standard-4s rather than one -- triple the idle cost. Pinning the pool to one zone is what makes the warm node singular.
       #
       # Pinning is right on its own merits. coder-workspace-ssd binds
       # WaitForFirstConsumer, so each home volume is created in whichever zone the

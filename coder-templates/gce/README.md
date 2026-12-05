@@ -1,8 +1,7 @@
 # GCE VM workspace
 
 A Compute Engine VM on its own subnet, running Ubuntu 24.04. Take this over the `kubernetes`
-template when you need what a pod cannot give you: nested virtualisation, Docker, kernel work, or
-anything that wants a whole machine rather than a share of one.
+template when you need what a pod cannot give you: Docker, kernel work, or anything that wants a whole machine rather than a share of one.
 
 **Docker is installed and ready to use as the `coder` user** — engine, CLI, Buildx and Compose, from
 Docker's own apt repository rather than the distro package. No `sudo`, and no daemon to start
@@ -30,8 +29,8 @@ remote backend. No port is opened to make this work.
 ## Cost
 
 europe-west1 list prices, checked 2026-09-09. Estimates only — they exclude network egress and
-snapshots, and they do not include the sustained-use discount of up to 30% that an E2 instance
-earns for running most of a month. Price a real commitment in the
+snapshots. E2 earns no sustained-use discount, so a month at list price is what a month costs;
+only committed-use discounts apply. Price a real commitment in the
 [pricing calculator](https://cloud.google.com/products/calculator).
 
 A running workspace bills for the instance **and** its disk. At the default 50 GB boot disk, which
@@ -69,8 +68,9 @@ directly — at the defaults, `est. cost running` reads `~$0.08/hr · ~$59/mo` a
 - **The agent authenticates by instance identity**, so no credential is written into instance
   metadata where anyone able to read the instance could take it. The attached service account
   deliberately holds no roles at all — it exists only so the metadata server will sign a token.
-- **The VM is rebuilt if it is renamed.** The template ignores name and image drift for exactly this
-  reason, so a new Ubuntu release in the family does not silently replace your machine.
+- **Renaming the workspace does not rebuild the VM.** The template ignores name and image drift, so
+  neither a rename nor a new Ubuntu release in the family replaces your machine; the instance keeps
+  its original name.
 - **An unknown `TERM` falls back to `xterm-256color`.** Ghostty and kitty advertise a terminfo entry
   the image does not carry, and `coder ssh` hands it straight to the remote shell, which breaks
   `tput`, `clear`, `less` and vim. The shell rc replaces only a `TERM` the box cannot resolve, so a

@@ -9,12 +9,11 @@
 # shell variable of its own, at which point every "$" would have to be written
 # "$$" and the file would stop being valid bash.
 #
-# This script runs at least twice on a fresh GPU workspace: install-nvidia-driver
-# in the instance metadata makes Compute Engine install the driver on first boot
-# and then reboot, and google-startup-scripts.service runs the script again
-# afterwards. Every step below therefore has to be idempotent -- the coder user,
-# the unit files, the model pull -- and none may assume it is running for the
-# first time.
+# This script runs on every boot, and would run twice on a fresh workspace from
+# an image without the driver: install-nvidia-driver in the instance metadata
+# makes Compute Engine install it on first boot and then reboot. Either way every
+# step below has to be idempotent -- the coder user, the unit files, the model
+# pull -- and none may assume it is running for the first time.
 #
 set -euo pipefail
 

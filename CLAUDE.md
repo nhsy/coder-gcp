@@ -19,7 +19,7 @@ Everything goes through [Task](https://taskfile.dev); `task` alone lists the lot
 | `task lint` | `terraform fmt -check`, `tflint --recursive`, `gitleaks dir`, `shellcheck scripts/*.sh tests/*.sh coder-templates/*/*.sh` |
 | `task test` | `terraform validate` + `terraform plan` |
 | `task test:all` | `task test` plus Helm lint/template of `charts/coder-prereqs` |
-| `task test:ci` | `lint` + `test:all` — the full gate, and what CI calls |
+| `task test:ci` | `lint` + `test:all` — the full gate, and what a CI job should call (the repo carries no CI config) |
 | `task clean` | Provider caches, lock artefacts, `.tmp`. Deliberately leaves state alone, and the three committed template locks with it. |
 | `task destroy` | Tear everything down, innermost first. Confirms once, then unattended. |
 | `task destroy:lite` | The same, stopped short of `prereqs` — the delegated zone survives. |
@@ -47,12 +47,14 @@ Operational helpers worth knowing before reaching for raw `kubectl`/`gcloud`: `t
 
 The `coder:` namespace mostly wraps the Coder CLI rather than `kubectl`: `task coder:bootstrap`, `task coder:admin:secrets`, `task coder:admin:password`, `task coder:init`, `task coder:login`, `task coder:session`, `task coder:license`, `task coder:template:push|list|versions|push:all`, `task coder:create|delete`, `task coder:workspaces`. These are clients of the control plane's **public API**, so they need DNS, TLS and a session token and only work once `task gateway:check` passes. Three exceptions need kubeconfig: `coder:logs` and `coder:events` are `kubectl` outright, and `coder:license` uses `kubectl` and `jq` in premium to restart provisioners that connected before the licence. `coder` is an optional dependency in `scripts/check-tools.sh`: absent is reported, not fatal, because nothing in the infrastructure apply needs it.
 
-**`check-tools.sh` treats "required" as "`task all` cannot complete without it", and nothing weaker.**
+**`check-tools.sh` treats "required" as "the Terraform phases of `task all` cannot run without it", and nothing weaker.**
 That makes the required set three tools — `terraform`, `gcloud`, `dig`. Everything else is reported
-as absent and names the task it blocks. Four entries repay a second look:
+as absent and names the task it blocks — including `kubectl`, which `task all`'s closing waits need,
+so a machine without it gets a complete apply and then a failed `pod:wait`. `curl` (`gateway:wait`,
+`curl:check`) and `tflint` (`task lint`, the commit hook) are not checked at all. Four entries repay a second look:
 
 - **`dig` is required**, because `delegation-check.sh` resolves NS records with it and `task infra` runs that check before its apply — so a missing `dig` stops `task all` midway rather than at the preflight.
-- **`kubectl` and `helm` are not.** The `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no phase ever shells out to either binary. `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud`, which is not the same as needing `kubectl` installed.
+- **`kubectl` and `helm` are not.** The `kubernetes` and `helm` providers authenticate with a `google_client_config` token rather than a kubeconfig, so no apply phase ever shells out to either binary; `kubectl` is needed only from `pod:wait` onward. `get-credentials.sh` fetches credentials *for* `kubectl` using `gcloud`, which is not the same as needing `kubectl` installed.
 - **`git` and `pre-commit` gate commits, not applies**, so they are optional and reported as absent rather than fatal. `task setup` does not register the hooks: setup is on the path of `task all`, and a deploy that installs commit hooks as a side effect of standing up infrastructure has contributor tooling on the deployment path.
 - **`docker` is checked twice, and the second check is the one that matters.** `command -v docker` proves only that the client binary exists, and the client is a separate program from the daemon every mirror command talks to — so a stopped Docker Desktop passes the presence test and then fails at the first `docker buildx` call. `check-tools.sh` therefore also runs `docker info` and warns, non-fatally; `coder:bootstrap`'s precondition is where a stopped daemon actually has to stop something.
 
@@ -129,7 +131,7 @@ These tasks are deliberately outside `task all`: they depend on DNS, TLS and a h
 task setup → prereqs → (delegate at registrar) → infra → k8s → tf:apply
 ```
 
-Only two seams in that sequence need a human, and they are what the phase boundaries are for: DNS delegation at the registrar after `prereqs`, and `task credentials` once the cluster exists. Nothing separates `network`, `cloudsql`, `gke` and `monitoring`, so **`task infra` is the four of them in one targeted apply followed by `task credentials`**. `module.cloudsql` is empty in the default `in-cluster` mode, so carrying it there costs a line of plan output and keeps `infra` one task for both database modes rather than a branch. It runs `task delegation:check` as its first command and stops there if the zone is not delegated — targeting is cumulative, so without that gate `infra` would create the zone and carry straight on past the one step in the sequence that is not Terraform's to do, and the omission would not surface until `task k8s` left a certificate in `PROVISIONING`.
+Two seams in that sequence are what the phase boundaries are for: DNS delegation at the registrar after `prereqs`, the only step that needs a human, and `task credentials` once the cluster exists, which `infra` runs itself. Nothing separates `network`, `cloudsql`, `gke` and `monitoring`, so **`task infra` is the four of them in one targeted apply followed by `task credentials`**. `module.cloudsql` is empty in `in-cluster` mode (the variable's default; the example tfvars selects `cloudsql`), so carrying it there costs a line of plan output and keeps `infra` one task for both database modes rather than a branch. It runs `task delegation:check` as its first command and stops there if the zone is not delegated — targeting is cumulative, so without that gate `infra` would create the zone and carry straight on past the one step in the sequence that is not Terraform's to do, and the omission would not surface until `task k8s` left a certificate in `PROVISIONING`.
 
 The gate is a command rather than a `preconditions:` entry deliberately: Task suppresses a precondition's own output in favour of its `msg:`, and this script's output is the useful part — it prints expected and resolved nameservers side by side, and distinguishes an undelegated zone from one that does not exist yet.
 
@@ -174,7 +176,7 @@ What `destroy:lite` does *not* keep is the Coder database, its users, every work
 
 Terraform prints a *"resource targeting is for exceptional circumstances"* warning on every phased apply. Expected, not a fault — and `task tf:apply` on the untargeted graph is how you check: a clean no-op there confirms the phases produced the same state the full graph would.
 
-Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task tf:apply` has run. **The operational tasks therefore take the project, region and domain from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone — and before any apply at all, which `terraform output` cannot do since it needs state. Scripts under `scripts/` take them as arguments for the same reason. Those three are exactly the variables with no default, so terraform refuses to plan on a tfvars the Taskfile could not read: an omitted `region` used to leave `task credentials`, `nodepool:stop|resize` and both GCE template pushes passing an empty argument to `gcloud` while terraform planned perfectly well.
+Targeted applies write only the outputs reachable from the targeted module, so most `terraform output` values are absent until `task tf:apply` has run. **The operational tasks therefore take the project, region and domain from `environments/dev.tfvars` via Taskfile vars rather than from `terraform output`**, so they work after a phased apply alone — and most of them before any apply at all, which `terraform output` cannot do since it needs state. Two exceptions read `terraform output` after their own phase: `task credentials` (`gke_cluster_name`, from `module.gke`) and `delegation:check`/`delegation:wait` (`dns_zone_name_servers`, from `module.prereqs`). Scripts under `scripts/` take them as arguments for the same reason. Those three are exactly the variables with no default, so terraform refuses to plan on a tfvars the Taskfile could not read: an omitted `region` used to leave `task credentials`, `nodepool:stop|resize` and both GCE template pushes passing an empty argument to `gcloud` while terraform planned perfectly well.
 
 ## Architecture
 
@@ -183,7 +185,7 @@ Six modules, applied in dependency order, each consuming the previous one's outp
 | Module | Owns |
 |---|---|
 | `modules/prereqs` | Project APIs, public DNS zone, the load balancer's static global address and its apex/wildcard A records, Artifact Registry, service accounts, Secret Manager shells |
-| `modules/network` | VPC, subnets with pod/service secondary ranges, regional proxy-only subnet, the internal Gateway's reserved address, Cloud NAT with static IPs |
+| `modules/network` | VPC, subnets with pod/service secondary ranges, regional proxy-only subnet, the internal Gateway's reserved address, Cloud NAT with static IPs. No firewall rules: GKE and the Gateway controller create their own |
 | `modules/cloudsql` | Private Service Access range and peering, private-IP Cloud SQL instance, database and user. Every resource gated on `var.create`, which the root sets from `database_mode` |
 | `modules/gke` | Regional GKE Standard cluster; node pools driven by one map variable |
 | `modules/k8s` | Namespaces, StorageClass, PostgreSQL, Coder, Certificate Manager (global, and regional for the internal Gateway), Cloud Armor, the split-horizon private DNS zone, network policies, and in premium the external provisioners |
@@ -240,7 +242,8 @@ attached. Users pick at create time. Push them with `task coder:template:push`,
 
 The VM path needs three things the pod path does not, the first two in `modules/prereqs`:
 
-- **`coderWorkspaceCompute_<id>`**, a custom role with instance and disk verbs only. Never use
+- **`coderWorkspaceCompute_<id>`**, a custom role with instance and disk verbs plus the read/use verbs a create needs (subnetwork,
+  zone, machine type, image, operation). Never use
   `roles/compute.instanceAdmin.v1` here — it is project-wide and covers the GKE node VMs.
 - **`workspace-vm-<id>`**, a service account holding **no roles at all**. It exists purely so the
   metadata server will mint an instance identity token, which is what lets the agent use
@@ -365,8 +368,9 @@ install — same identity model, same base64 `coder-init-b64` metadata key, same
 `name` and `image`, same PyCharm-only IDE module. **Its `startup.sh` carries no Docker section at
 all**, so the group-restart reasoning above applies to the `gce` script alone: the boot image is a
 PyTorch Deep Learning VM with CUDA already in place and the demo path is Ollama under systemd, both
-of which reach the GPU directly rather than through a container runtime. `docker` is simply absent
-on a GPU workspace — check the script rather than assuming parity with `gce`, because the two are
+of which reach the GPU directly rather than through a container runtime. nothing on a GPU workspace
+sets Docker up for the `coder` user — the Deep Learning VM image may ship an engine, but
+`coder` is not in the `docker` group. Check the script rather than assuming parity with `gce`, because the two are
 otherwise close enough to invite it.
 
 **It needs no networking and no IAM change**, which is the reason the machine type is what it is:
@@ -553,8 +557,8 @@ push runs a server-side *plan*, which never calls `instances.insert` — which i
 pushes green.
 
 What does work locally is worth knowing, because it is more than it looks. `terraform validate` runs
-per template directory; `gce` and `gce-gpu-96gb` already carry a `.terraform/`, and `kubernetes`
-needs `terraform -chdir=coder-templates/kubernetes init -backend=false` first, which needs network
+per template directory, after `terraform -chdir=coder-templates/<name> init -backend=false` (`.terraform/`
+is gitignored, so a fresh checkout has none in any of the three), which needs network
 but neither GCP credentials nor a Coder session. `terraform plan` also runs locally with `-var`
 values: the `coder` provider needs no running server — `data.coder_workspace.me` resolves to
 synthetic defaults with generated UUIDs and a `coder_parameter` falls back to its `default` — but
@@ -677,10 +681,10 @@ Alerts are scoped to the control plane. Adding one is a new entry in `local.aler
 - Pre-commit hooks (`terraform_fmt`, `terraform_validate`, `terraform_tflint`, `gitleaks`, `shellcheck`) gate every commit. Never bypass with `--no-verify`.
 - **The `shellcheck` hook is a `repo: local`, `language: system` entry calling the locally installed binary**, not `koalaman/shellcheck-precommit`. That hook is `language: docker_image`, so it cannot lint a script without a running Docker daemon — a hard Docker dependency on every commit, in a repository where Docker is otherwise needed by one task. The local form also means `task lint` and the hook call the same binary and cannot diverge. The cost is that `shellcheck` must be installed to commit, which is why `check-tools.sh` reports it as an optional tool.
 - **`tf:init` and `validate` are `run: once`, and every phase task carries `deps: ["validate"]`.** Keep both halves when adding a phase. Task's default is `run: always`, and it collapses a repeated dependency only within a single task's own resolution — a `- task:` entry in `cmds` is a fresh invocation that brings its deps with it — so without `once` a composite like `task all` re-initialises and re-validates once per phase. `once` is scoped to a single `task` invocation rather than cached between runs, so standalone `task validate` and `task tf:plan` are unaffected.
-- **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. Never a wrapper task that only calls another: `setup` was one, wrapping an `init` task, and the pair is now the single task `setup` with no alias at all. Two names for one thing is worth it only when both are already in people's fingers, which `bootstrap` is and `init` was not.
+- **Aliases use Task's native `aliases:` field**, as `coder:bootstrap` does for `bootstrap` — one task, and `task --list` shows the alias against it. Never a wrapper task that only calls another — `build`, `up` and `down` are the one exception, kept as conventional entry points shared with other repositories; do not add more. `setup` was one, wrapping an `init` task, and the pair is now the single task `setup` with no alias at all. Two names for one thing is worth it only when both are already in people's fingers, which `bootstrap` is and `init` was not.
 - **A task with one caller and no standalone use is a `cmd:`, not a task.** `setup` used to call a `task: apis` that nothing else called; it now runs `scripts/enable-apis.sh` directly. The test is whether an operator would ever reach for it alone — `apis:list` survives that test and stays, because it answers a question during a failure; `apis` did not, because re-running it means re-running `setup`, which is idempotent and takes seconds. Adding a task for every step turns `task --list` into an implementation diagram.
 - **`task ui` and `task coder:admin:password` are the only macOS-only tasks**, using `open` and `pbcopy`. Both sit in the README's main sequence, so anything replacing or imitating them needs `xdg-open` and `xclip`/`wl-copy` fallbacks to work on Linux. Nothing else in the repo assumes a host OS.
 - **The three `coder-templates/*/.terraform.lock.hcl` are committed, and the root and per-module locks are not** — `.gitignore` carries that split and the reasoning. A template lock is not a local artefact: `coder templates push` tars it into the template version and coderd reads it to cache providers per version, so an untracked one hands a deployment input to whatever the pushing machine had on disk, and a lock recording only `darwin_arm64` fails provider verification outright on the in-cluster `linux_amd64` provisioner. **After any provider or module version change in a template, regenerate its lock for both platforms and re-push**, because what ships is the tar rather than the repository: `terraform -chdir=coder-templates/<name> providers lock -platform=linux_amd64 -platform=darwin_arm64`. `task clean` deliberately leaves them alone.
-- **Check provider versions, resource names and arguments against the Terraform MCP server rather than writing them from memory** — `mcp__terraform__search_providers` into `mcp__terraform__get_provider_details`, and `mcp__terraform__get_latest_provider_version` for the constraint. The Cloud SQL work earned this four times over, and none of the four were guessable from a plausible-looking configuration: `settings.edition` defaults to `ENTERPRISE_PLUS` on PostgreSQL 16 and later, which rejects every `db-custom-*` tier at create; `disk_autoresize` alongside a literal `disk_size` makes every subsequent apply plan the disk back down unless the field is in `ignore_changes`; and `deletion_policy` on both `google_service_networking_connection` and `google_sql_user` decides whether a teardown completes or wedges. The last pair is the argument for the rule on its own — a wrong default there fails the destroy, not the apply, which is the worst place to discover it.
-- **When planning, check Google Cloud behaviour against the Google knowledge MCP server** (`mcp__google-dev-knowledge__search_documents`, `mcp__google-dev-knowledge__answer_query`) rather than recalled documentation: service semantics, quotas and minimums, IAM role contents, propagation timing. Recalled figures are the ones that read as authoritative in a plan and are wrong by a version — the PSA `/24` minimum, which roles a built-in Cloud SQL user actually gets, how long a Cloud Armor policy takes to reach every edge. A plan built on a misremembered constraint fails at apply, after the review that should have caught it.
+- **Check provider versions, resource names and arguments against the provider's registry documentation rather than writing them from memory.** The Cloud SQL work earned this four times over, and none of the four were guessable from a plausible-looking configuration: `settings.edition` defaults to `ENTERPRISE_PLUS` on PostgreSQL 16 and later, which rejects every `db-custom-*` tier at create; `disk_autoresize` alongside a literal `disk_size` makes every subsequent apply plan the disk back down unless the field is in `ignore_changes`; and `deletion_policy` on both `google_service_networking_connection` and `google_sql_user` decides whether a teardown completes or wedges. The last pair is the argument for the rule on its own — a wrong default there fails the destroy, not the apply, which is the worst place to discover it.
+- **When planning, check Google Cloud behaviour against Google's current documentation** rather than recalled documentation: service semantics, quotas and minimums, IAM role contents, propagation timing. Recalled figures are the ones that read as authoritative in a plan and are wrong by a version — the PSA `/24` minimum, which roles a built-in Cloud SQL user actually gets, how long a Cloud Armor policy takes to reach every edge. A plan built on a misremembered constraint fails at apply, after the review that should have caught it.
 - Large command output goes to `.tmp/` and is inspected with `grep`/`tail` rather than read wholesale.

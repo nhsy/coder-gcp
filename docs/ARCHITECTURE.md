@@ -12,7 +12,7 @@ A single Google Cloud project hosts a regional GKE Standard cluster. The Coder c
 
 ![Architecture: developer traffic enters through a global external load balancer fronted by Cloud Armor; in-VPC callers reach coderd through a regional internal load balancer via a private DNS zone, and pod workspace agents dial coderd's in-cluster Service; workspaces run as gVisor-sandboxed pods or as off-cluster VM and GPU instances, with Cloud NAT for outbound internet traffic](architecture.png)
 
-Rendered from [`architecture.svg`](architecture.svg) — see the [README](../README.md#coder-on-gke) for the render command.
+Rendered from [`architecture.svg`](architecture.svg).
 
 ### Component responsibilities
 
@@ -74,6 +74,7 @@ Secret Manager holds shells for `coder-db-password`, `coder-oidc-client-secret` 
 | Internal Gateway address | from the GKE subnet | `SHARED_LOADBALANCER_VIP`; the private zone's apex and wildcard point here |
 | Control plane | `172.16.0.32/28` | Private endpoint |
 | Cloud NAT | Static, `nat_ip_count` addresses (default 2) | Egress for private nodes |
+| Workspace VM subnet | `10.68.0.0/22` | `workspace-snet-<id>` for the `gce` templates; private Google access, flow logs at 50% |
 | PSA allocation | `10.67.0.0/22` | `cloudsql` mode only; the range Cloud SQL draws its private IP from |
 
 ### In-VPC traffic stays in the VPC: split-horizon DNS
@@ -336,7 +337,7 @@ The image is pinned to `bitnamilegacy/postgresql:16.4.0-debian-12-r9`. Since Aug
 
 `coderd` reads a connection URL from the Kubernetes secret `coder-db-url` and does not care where the database lives. `var.database_mode` (`in-cluster` | `cloudsql`) is the switch, and the two modes are deliberately close to identical on the cluster side: the same secret, under the same key, consumed by the same `secretKeyRef` in the same `env:` block. Only the host inside the URL differs — `postgres-postgresql.coder.svc.cluster.local` in one, `127.0.0.1:5432` in the other. `modules/k8s/coder.tf` is untouched by the switch, which is the point of the seam and the reason it can be flipped with one line of tfvars.
 
-Cloud SQL itself lives in `modules/cloudsql`, not in `modules/k8s/postgres.tf`. An instance, its Private Service Access peering and its IAM are Google resources rather than Kubernetes ones, so putting them behind the `kubernetes` and `helm` providers would make the database unapplyable until the cluster exists — the wrong dependency for the layer that holds the system of record. The module needs `google` and `random` only, and every resource in it carries `count = var.create ? 1 : 0` with the root setting `create = var.database_mode == "cloudsql"`. In the default mode it holds nothing and plans as nothing.
+Cloud SQL itself lives in `modules/cloudsql`, not in `modules/k8s/postgres.tf`. An instance and its Private Service Access peering are Google resources rather than Kubernetes ones, so putting them behind the `kubernetes` and `helm` providers would make the database unapplyable until the cluster exists — the wrong dependency for the layer that holds the system of record. The module needs `google` only — the password is `random_password.db` in the root `database.tf` — and every resource in it carries `count = var.create ? 1 : 0` with the root setting `create = var.database_mode == "cloudsql"`. In the default mode it holds nothing and plans as nothing.
 
 The PSA allocation — a `google_compute_global_address` with `purpose = "VPC_PEERING"` and the `google_service_networking_connection` that consumes it — lives in that module too rather than in `modules/network`, even though it is a property of the VPC. That keeps one gate over every Cloud SQL resource and leaves the VPC byte-identical between the two modes, so switching a deployment does not turn up as a network diff. The range is `10.67.0.0/22`, the next free block in the existing scheme rather than a fresh region of the address space (see [§3](#3-network)); `/22` clears Google's `/24` minimum with room for further managed services on the same peering.
 
@@ -396,7 +397,7 @@ Three details of that template are load-bearing rather than stylistic:
 | Template | Workspace is | Suits |
 |---|---|---|
 | `kubernetes` | a pod on the `workspaces` node pool | most work; fast start on the warm node, home volume persists |
-| `gce` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — nested virtualisation, Docker, kernel work |
+| `gce` | a GCE instance on `workspace-snet-<id>` | anything a pod cannot do — Docker, kernel work, a whole machine |
 | `gce-gpu-96gb` | a `g4-standard-48` on the same subnet and zone | GPU work — training, inference, CUDA |
 
 The GCE template turns on capability the cluster cannot offer, and costs more attention for it:
@@ -437,10 +438,11 @@ The GCE template turns on capability the cluster cannot offer, and costs more at
   conditional on the membership not already holding, so a reboot does not drop live sessions to fix
   nothing. `docker.service` is enabled by the package, so the engine survives a stop/start and the
   install does not repeat.
-- **PyCharm only.** The VS Code modules the Kubernetes template carries are deliberately absent: a
-  narrower surface means fewer things installing themselves into the boot disk on every start.
+- **PyCharm only**, the same single `jetbrains` module as the Kubernetes template: a narrower
+  surface means fewer things installing themselves into the boot disk on every start.
 
-`gce-gpu-96gb` inherits all of that unchanged — the identity model, the base64 `init_script`, the
+`gce-gpu-96gb` inherits all of that except the Docker install — its `startup.sh` has no Docker
+section — keeping the identity model, the base64 `init_script`, the
 family-form image reference, the `ignore_changes` and the single IDE module — and adds only what an
 accelerator forces. **It needs no networking and no IAM work**, which is why the machine type is
 `g4-standard-48` rather than the fractional `g4-standard-6`: that shape is offered in `us-central1-b`
@@ -451,8 +453,10 @@ existing region. `coderWorkspaceCompute_<id>` already grants the disk and instan
 needs, and `compute.acceleratorTypes.*` would be required only for a `guest_accelerator` block G4
 does not use.
 
-Four deltas, each an apply-time or boot-time failure if dropped:
+Five deltas, each an apply-time or boot-time failure if dropped:
 
+- **`var.zone` defaults to `europe-west1-b`**, the zone every other workspace uses. `g4-standard-48`
+  is offered in `-b` and `-c` but not `-d`.
 - **`hyperdisk-balanced`, not Persistent Disk.** G4 rejects every PD type outright, so this is a
   hard requirement rather than a performance choice.
 - **`on_host_maintenance = "TERMINATE"`.** GPU instances cannot live migrate and the provider
@@ -465,9 +469,10 @@ Four deltas, each an apply-time or boot-time failure if dropped:
   12 seconds in, with no install and no reboot. The key is what would trigger a first-boot install
   on an image that does not ship one, and it costs nothing when the driver is already present.
 
-That reboot is what the startup script is written around. The agent unit is started **before** the
+The reboot a driver install would need is what the startup script is written around, even though
+the current image does not take it. The agent unit is started **before** the
 whole GPU section, so the workspace becomes reachable while the driver is still coming up rather
-than after it; every GPU step is idempotent, because the script runs twice; and the Ollama model
+than after it; every GPU step is idempotent, because after an install the script would run twice; and the Ollama model
 pull is its own `coder-gpu-demo.service` rather than a backgrounded command, since `startup.sh` runs
 inside `google-startup-scripts.service` and systemd reaps that cgroup's survivors when it exits. An
 `nvidia-smi` banner goes to the serial console because a workspace that registers with **no** GPU
@@ -511,7 +516,7 @@ The node pool no longer follows it all the way down. `min_count = 1`, with `init
 
 Workspace pods pull `IfNotPresent` from a tag mirrored into this deployment's Artifact Registry, not from Docker Hub. Three things drove that:
 
-- **Pulls share one source address.** Workspace nodes reach the internet through Cloud NAT, so the entire cluster presents a single IP to Docker Hub and shares its anonymous allowance of 100 pulls per six hours — the same shared-address problem that made a per-IP Cloud Armor rate limit unworkable. `image_pull_policy = "Always"` spent one of those pulls on every workspace start.
+- **Pulls share one source address.** Workspace nodes reach the internet through Cloud NAT, so the entire cluster presents a single IP to Docker Hub and shares its anonymous allowance of 100 pulls per six hours — the same shared-address problem that once made a per-IP Cloud Armor rate limit unworkable. `image_pull_policy = "Always"` spent one of those pulls on every workspace start.
 - **`IfNotPresent` demands a pinned tag.** With a rolling tag the policy caches per node, so two workspaces on the same template version could run different images depending on where they scheduled. `var.image` therefore has no default and rejects `:latest`, and the registry sets `immutable_tags = true` so that re-mirroring onto a live tag fails rather than causing this quietly.
 - **The mirror must select the architecture explicitly.** `task image:mirror` performs a registry-to-registry `docker buildx imagetools` copy of a resolved `linux/amd64` digest. The obvious `docker pull --platform linux/amd64 && docker tag && docker push` is silently wrong from an arm64 workstation: if that tag is already in the local image store the pull short-circuits, `--platform` is ignored, and an arm64 image is pushed with an exit status of 0. It surfaces later as `CrashLoopBackOff` with `exec format error` on a node. The script verifies the pushed index declares exactly `linux/amd64` before reporting success.
 
@@ -588,7 +593,7 @@ The `kubernetes` and `helm` providers configure from GKE outputs, so they cannot
 | 6 | `module.monitoring` |
 | — | full graph, untargeted |
 
-Each phase's plan is cumulative, because every module consumes the previous one's outputs, and the full graph adds nothing beyond `module.monitoring` — every resource lives in a module. `module.monitoring` is a phase only by convention: it depends on nothing in the cluster and could be applied at any point, but its alerts describe a control plane that has to exist first to be worth watching. DNS in particular resolves from phase 1 onward, because the address and its records are created in `modules/prereqs` (see [§4](#dns)).
+Each phase's plan is cumulative, because every module consumes the previous one's outputs, and the full graph adds only the root-level `google_secret_manager_secret_version.db_password` in `database.tf`, a dependent of `random_password.db` that no targeted phase reaches. `module.monitoring` is a phase only by convention: it depends on nothing in the cluster and could be applied at any point, but its alerts describe a control plane that has to exist first to be worth watching. DNS in particular resolves from phase 1 onward, because the address and its records are created in `modules/prereqs` (see [§4](#dns)).
 
 Targeted applies also write only the outputs reachable from the targeted module, so most `terraform output` values are absent until the full graph has been applied.
 
@@ -620,7 +625,7 @@ The deployment starts with no users, and a template push needs a session, so `ta
 
 ### Teardown
 
-Both teardown tasks open by dropping the Coder CLI session — `coder logout` deletes it server-side, so it only works while the deployment is still up, and a token left in the keyring points at a deployment that no longer exists; on `destroy:lite`, which keeps the domain, the rebuild answers on the same URL and the CLI presents the stale token to the next template push. It is guarded and non-fatal, since the Coder CLI is optional tooling. The first Terraform-side step is then `task gateway:teardown`, and it is what lets either complete in one run. `charts/coder-prereqs` attaches the Cloud Armor policy to a backend service the GKE Gateway controller creates and owns — the `gkegw1-*` one — and `helm uninstall` returns when the API server accepts deletion of the Gateway CR, not when the controller has finished tearing the load balancer down. Terraform's ordering is already correct, but it reaches `google_compute_security_policy` while that backend service still references it, and GCP answers `resourceInUseByAnotherResource`. That is a rejection rather than a stall, so the resource's 30-minute delete timeout never applies and Terraform does not retry. The task therefore uninstalls the Coder and Gateway releases on their own — in premium the provisioner release goes with them, as a dependent of `helm_release.coder` — and polls with `scripts/gateway-teardown.sh` until nothing references the policy. The script is gcloud-only, for the same reason `kubectl` and `helm` are optional tools; a failed lookup is fatal rather than empty, because `gcloud compute backend-services list` answers an unreachable project with no rows and exit status 0 — indistinguishable from the success case, and reading it as "the policy is free" would wave the destroy straight into the error the script exists to prevent.
+Both teardown tasks open by dropping the Coder CLI session — `coder logout` deletes it server-side, so it only works while the deployment is still up, and a token left in the keyring points at a deployment that no longer exists; on `destroy:lite`, which keeps the domain, the rebuild answers on the same URL and the CLI presents the stale token to the next template push. It is guarded and non-fatal, since the Coder CLI is optional tooling. The first Terraform-side step is then `task gateway:teardown`, and it is what lets either complete in one run. `charts/coder-prereqs` attaches the Cloud Armor policy to a backend service the GKE Gateway controller creates and owns — the `gkegw1-*` one — and `helm uninstall` returns when the API server accepts deletion of the Gateway CR, not when the controller has finished tearing the load balancer down. Terraform's ordering is already correct, but it reaches `google_compute_security_policy` while that backend service still references it, and GCP answers `resourceInUseByAnotherResource`. That is a rejection rather than a stall, so the resource's 30-minute delete timeout never applies and Terraform does not retry. The task therefore uninstalls the Coder and Gateway releases on their own — in premium the provisioner release goes with them, as a dependent of `helm_release.coder` — and polls with `scripts/gateway-teardown.sh` until nothing references the policy and no regional `gkegw1-*` backend service is left — the internal Gateway's regional target proxy holds the regional certificate and its load balancer occupies the proxy-only subnet, both of which later steps delete. The script is gcloud-only, for the same reason `kubectl` and `helm` are optional tools; a failed lookup is fatal rather than empty, because `gcloud compute backend-services list` answers an unreachable project with no rows and exit status 0 — indistinguishable from the success case, and reading it as "the policy is free" would wave the destroy straight into the error the script exists to prevent.
 
 `task destroy` then targets `monitoring`, then `k8s`, then `gke` and `cloudsql` together in one step, then sweeps untargeted. The `cloudsql` target is not strictly required — the untargeted sweep reaches the instance, as does `-target=module.network`, since it is a dependent of the VPC — and the peering hazard behind it is already handled in the module by `REMOVE_PEERING` and `ABANDON` (see [§7](#7-data-layer)). It is there to make the ordering deterministic rather than to avoid a failure: the instance goes before the connection that carries its address, so a stalled teardown shows up ahead of the network step rather than inside it. It shares a step with `gke` because neither depends on the other: one destroy plan takes both down in parallel and saves a full Terraform run. Both `deletion_protection` flags on the instance have to be off for it to succeed, and that is the step's real gate. `task destroy:lite` is the same shape but ends at `-target=module.network`, which leaves `modules/prereqs` standing — targeting in a destroy plan reaches a target's *dependents*, never its dependencies. The DNS zone survives with its delegation intact, so a rebuild skips the registrar step. It preserves neither the database nor anything inside the cluster. Every workspace and the certificate go with `module.k8s`, so a rebuild still waits on Certificate Manager; the database and its users go with whichever module owns them — `module.k8s` in `in-cluster` mode, `module.cloudsql` in `cloudsql` mode, where the instance is not in the cluster at all and is reached again as a dependent of the VPC at the final step.
 
@@ -672,17 +677,17 @@ This and the environment checks in `task deps` are the whole of `task setup`. It
 
 | Reference architecture | This build | Reason |
 |---|---|---|
-| Cloud SQL, regional HA, private IP | Private-IP Cloud SQL at lab sizing (`ZONAL`, no PITR); `database_mode = "in-cluster"` falls back to PostgreSQL via Helm | Only the HA sizing diverges — `REGIONAL` with PITR is a tfvars edit. The in-cluster mode is retained as a no-cost path, not as the default |
+| Cloud SQL, regional HA, private IP | Private-IP Cloud SQL at lab sizing (`ZONAL`, no PITR); `database_mode = "in-cluster"` falls back to PostgreSQL via Helm | Only the HA sizing diverges — `REGIONAL` with PITR is a tfvars edit. The in-cluster mode is the variable's default and the no-cost path; the example tfvars selects `cloudsql` |
 | `coder-prod` / `coder-nonprod` / Shared VPC | Single project | Lab scope |
 | 3 node pools incl. provisioner, optional GPU | 2 pools in community; premium adds the `provisioner` pool | External provisioners need a Premium licence |
-| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a variable change |
+| `n4-standard-16` workspaces, up to 100 nodes | `e2-standard-4`, 1 to 3, one zone | Lab scope; `node_pools` is a map, so production sizing is a variable change. The pool keeps one warm node rather than scaling to zero |
 | `coderd` 4 x (4 vCPU, 12 GB) at 3,000 users ([sizing](https://coder.com/docs/install/plan/sizing/3k-users/)) | 1 (community) or 3 (premium) x 500m request / 2000m limit / 4Gi | Fits the lab machine type |
 | GKE Ingress + `BackendConfig` | Gateway API + `GCPBackendPolicy` | Modern path; carries the same timeout and Cloud Armor settings |
 | Pre-existing DNS zone | Zone created by this stack | Self-contained; adds the NS delegation gate |
 | OIDC SSO from day one | Built-in password auth | Deferred; Secret Manager shell already provisioned |
 | External Secrets Operator | Terraform-managed Kubernetes secrets | Fewer moving parts at this scale |
 
-Retained from the reference architecture without change: regional Standard cluster with private nodes, Dataplane V2, Workload Identity with no keys, static control pool, wildcard certificate via Certificate Manager, `timeoutSec: 86400`, trusted proxy headers, Pod Security Admission split, workspace scale-to-zero, and the position that IAP must not front Coder.
+Retained from the reference architecture without change: regional Standard cluster with private nodes, Dataplane V2, Workload Identity with no keys, static control pool, wildcard certificate via Certificate Manager, `timeoutSec: 86400`, trusted proxy headers, Pod Security Admission split, and the position that IAP must not front Coder.
 
 ---
 
@@ -692,7 +697,7 @@ Retained from the reference architecture without change: regional Standard clust
 `budget_amount` (in `budget_currency`, defaults in `variables.tf`) on this project alone, and emails the
 alert address at 50%, 90% and 100% of actual spend and when spend is forecast to pass 100%. It alerts and
 nothing more: it never stops spending, and billing data lags by hours. Being scoped to one project, it
-needs only the project's Owner to create, not a role on the billing account.
+needs only the project's Owner or Editor to create, not a role on the billing account.
 
 **No figures here, deliberately.** Prices move, and a number repeated across the repository goes
 stale everywhere except the one place someone remembers to update — which is what happened to the

@@ -15,9 +15,10 @@ terraform {
 
 provider "coder" {}
 
-# No credentials block. coderd runs the provisioner in-process, so ADC resolves
-# through the GKE metadata server to the coderd service account, which carries
-# the coderWorkspaceCompute custom role created by modules/prereqs.
+# No credentials block. ADC resolves through the GKE metadata server to whichever
+# identity runs the provisioner -- coderd in community, the external provisioner
+# in premium -- and that service account carries the coderWorkspaceCompute
+# custom role created by modules/prereqs.
 provider "google" {
   project = var.project
   region  = var.region
@@ -246,9 +247,9 @@ resource "coder_agent" "main" {
     timeout      = 1
   }
 
-  # The driver arrives after the agent does -- the DLVM image installs it on
-  # first boot and reboots -- so this has to report rather than error while it
-  # is missing. An unguarded nvidia-smi would leave the metadata collector
+  # The driver can trail the agent -- the image ships it loaded, but an image
+  # without one would install it on first boot and reboot -- so this has to
+  # report rather than error while it is missing. An unguarded nvidia-smi would leave the metadata collector
   # showing a failure on a workspace that is merely still booting.
   metadata {
     display_name = "GPU Usage"
@@ -320,9 +321,9 @@ resource "google_compute_instance" "workspace" {
   network_interface {
     subnetwork = var.subnetwork
     # No access_config, so no external IP. Google API calls go over Private
-    # Google Access; everything else, the agent's connection to the public
-    # Coder URL included, leaves through Cloud NAT -- whose addresses are
-    # already on the Cloud Armor allowlist.
+    # Google Access; other internet traffic leaves through Cloud NAT. The
+    # agent's connection to the Coder URL never leaves the VPC: the private
+    # zone resolves it to the internal Gateway.
   }
 
   # scopes is required by the provider even though the account holds no roles,
@@ -392,11 +393,11 @@ resource "google_compute_instance" "workspace" {
     # identity, so this is a script, not a credential.
     coder-init-b64 = base64encode(coder_agent.main.init_script)
 
-    # Load-bearing, not decoration. A Deep Learning VM image does not simply
-    # ship the driver ready to use: Compute Engine installs it on first boot
-    # only when this key is set, and then *reboots the VM*, which takes 3-5
-    # minutes and re-runs startup.sh. Without the key nvidia-smi may never
-    # answer on an instance that otherwise looks perfectly healthy.
+    # Belt-and-braces on the pinned -nvidia-580 family, which ships the driver
+    # loaded: nvidia-smi answers ~12s into boot with no install and no reboot.
+    # On an image without the driver this key is what makes Compute Engine
+    # install it on first boot and then reboot (3-5 minutes, re-running
+    # startup.sh). It costs nothing when the driver is already there.
     install-nvidia-driver = "TRUE"
 
     # The serial console carries the startup script's output, and is the only
@@ -478,8 +479,8 @@ resource "coder_metadata" "workspace" {
 }
 
 ###
-# PyCharm only. The VS Code modules the kubernetes template carries are
-# deliberately absent here: this template exists for work that needs a VM, and
+# PyCharm only, the same single jetbrains module as the kubernetes template:
+# this template exists for work that needs a VM, and
 # a narrower surface means fewer things installing themselves into the boot
 # disk on every start.
 #
